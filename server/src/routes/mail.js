@@ -75,6 +75,24 @@ function oneByThread(uid, rows, sc, skip = new Set()) {
   return out.map((r) => ({ ...r, thread_count: stats.get(r.thread_id)?.n || 1, thread_unread: stats.get(r.thread_id)?.u || 0 }));
 }
 
+// The same email can be stored more than once: in a mailbox and in an archive imported from it (PST, mbox), or in two
+// folders (Gmail's All Mail and Inbox). Search shows it once: the mailbox's copy over an archive's (also when the
+// mailbox's is on another page), else the best-ranked one. A copy only in Trash or Junk does not hide the archive's.
+function oneCopy(uid, rows, sc) {
+  const archives = new Set(all("SELECT id FROM accounts WHERE user_id = ? AND kind = 'archive'", uid).map((a) => a.id));
+  const ids = [...new Set(rows.filter((r) => r.message_id && archives.has(r.account_id)).map((r) => r.message_id))];
+  const live = new Set(ids.length ? all(`SELECT DISTINCT m.message_id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.user_id = ?
+    AND COALESCE(a.kind, 'mail') != 'archive' AND ${inIds('m.account_id', sc?.accountIds)} AND m.message_id IN (${ids.map(() => '?').join(',')})
+    AND m.folder_id NOT IN (SELECT id FROM folders WHERE special_use IN ('\\Trash', '\\Junk'))`, uid, ...ids).map((x) => x.message_id) : []);
+  const seen = new Set();
+  return rows.filter((r) => {
+    if (!r.message_id) return true;
+    if (seen.has(r.message_id) || (archives.has(r.account_id) && live.has(r.message_id))) return false;
+    seen.add(r.message_id);
+    return true;
+  });
+}
+
 function scopeFor(userId, q, sc) {
   const where = ['m.user_id = ?', inIds('m.account_id', sc?.accountIds)], params = [userId];
   const view = q.view || 'unified';
@@ -325,7 +343,7 @@ export default async function mailRoutes(app) {
       const rows = all(`SELECT ${LIST_COLS} FROM messages m LEFT JOIN ai_insights i ON i.message_id = m.id WHERE m.id IN (${found.map(() => '?').join(',')})`, ...found);
       const byId = new Map(rows.map((r) => [r.id, r]));
       const open = openChecker(uid);
-      let hits = found.map((id) => byId.get(id)).filter(Boolean);
+      let hits = oneCopy(uid, found.map((id) => byId.get(id)).filter(Boolean), sc);
       if (q.threads !== '0' && getSettings(uid).ui.conversationView) hits = oneByThread(uid, hits, sc);
       return { items: hits.map((r) => listItem(r, open)), ...more, ...(relaxed && { relaxed }) };
     }
