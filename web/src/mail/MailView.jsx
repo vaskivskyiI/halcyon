@@ -412,6 +412,7 @@ function MessageList({ view, openId, onMenu }) {
   }, []);
   const setSearchSort = (tab, s) => { setSearchSortState((cur) => ({ ...cur, [tab]: s })); try { localStorage.setItem(`halcyon.searchSort.${tab}`, JSON.stringify(s)); } catch { /* private mode */ } };
   const aiQuery = useRef('');
+  const searchNext = useRef(0); // offset of the next page of search matches
   const [selected, setSelected] = useState(new Set());
   const [openMenu, menuNode] = useMenu();
   const listRef = useRef();
@@ -462,12 +463,21 @@ function MessageList({ view, openId, onMenu }) {
     const p = new URLSearchParams({ ...viewQuery(view), limit: 50 });
     if (pinsOn) p.set('pinned', '0');
     if (!byDate) { p.set('sort', sort.key); p.set('dir', sort.dir); if (offset) p.set('offset', offset); }
-    if (activeQuery) { p.set('q', activeQuery); p.set('semantic', '0'); withinParams(p); }
+    if (activeQuery) {
+      p.set('q', activeQuery); p.set('semantic', '0'); withinParams(p);
+      // Sorted by date on the server, over all matches (not just the best 100); further pages by match offset.
+      const sm = searchSort.mail;
+      if (sm.key === 'date') p.set('order', sm.dir === 'asc' ? 'date-asc' : 'date');
+      p.delete('offset');
+      if (offset) p.set('offset', offset);
+      if (!threaded) p.set('threads', '0');
+      return p;
+    }
     if (effectiveTab !== 'all') p.set('filter', effectiveTab);
     if (before) p.set('before', before);
     if (!threaded) p.set('threads', '0');
     return p;
-  }, [view, effectiveTab, activeQuery, threaded, sort, pinsOn, within]);
+  }, [view, effectiveTab, activeQuery, threaded, sort, pinsOn, within, activeQuery && searchSort.mail.key === 'date' ? searchSort.mail.dir : '']);
 
   // The open message stays in the list (e.g. in "Unread" after it was read) until the user moves to another one —
   // not in the AI views: an action done or a reply sent takes it off Action needed / Needs reply at once. A
@@ -504,7 +514,8 @@ function MessageList({ view, openId, onMenu }) {
     const q = activeQuery;
     try {
       const before = append && items.length && byDate ? items[items.length - 1].date : null;
-      const r = await api.get(`/api/messages?${params(before, append ? items.length : 0)}`);
+      const r = await api.get(`/api/messages?${params(before, append ? (activeQuery ? searchNext.current : items.length) : 0)}`);
+      if (activeQuery) searchNext.current = r.nextOffset || 0;
       setItems((cur) => {
         const next = append ? dedupe([...cur, ...r.items]) : seekOpen.current ? r.items : keepOpen(r.items, cur);
         if (!append && seekOpen.current) seekLive.current = true;

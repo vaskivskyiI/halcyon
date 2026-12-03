@@ -147,7 +147,14 @@ export function buildWhere(userId, f, sc = null) {
   return { where, params };
 }
 
-export function keywordSearch(userId, q, { limit = 50, offset = 0, sc = null, relax = false } = {}) {
+// Older mail ranks a little lower: a slow (logarithmic) decay, so a match from last week beats an equal one from last
+// year by about a point of bm25, while a much better match from years ago still wins.
+const AGE = "0.6 * ln(1 + max(0, julianday('now') - julianday(m.date / 1000, 'unixepoch')) / 14.0)";
+
+/** order: 'relevance' (default) | 'date' (newest first) | 'date-asc' — over all matches, not only the first page. */
+export function keywordSearch(userId, q, { limit = 50, offset = 0, sc = null, relax = false, order = 'relevance' } = {}) {
+  const byDate = order === 'date' || order === 'date-asc';
+  const dateOrder = `m.date ${order === 'date-asc' ? 'ASC' : 'DESC'}`;
   const f = parseQuery(q);
   const { where, params } = buildWhere(userId, f, sc);
   if (f.terms.length || f.bodyTerms?.length) {
@@ -158,8 +165,10 @@ export function keywordSearch(userId, q, { limit = 50, offset = 0, sc = null, re
       // column weights are lost, leaving only the date. The words in the subject or sender lift a message explicitly.
       const boost = words ? `- 3.0 * (m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)) - 1.5 * (m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?))` : '';
       const boostParams = words ? [`subject : (${words})`, `sender : (${words})`] : [];
+      if (byDate) return all(`SELECT m.id FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid WHERE messages_fts MATCH ? AND ${where.join(' AND ')}
+        ORDER BY ${dateOrder} LIMIT ? OFFSET ?`, match, ...params, limit, offset).map((r) => r.id);
       return all(`SELECT m.id FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid WHERE messages_fts MATCH ? AND ${where.join(' AND ')}
-        ORDER BY bm25(messages_fts, 8.0, 4.0, 2.0, 1.0) ${boost} + (julianday('now') - julianday(m.date / 1000, 'unixepoch')) / 365.0 LIMIT ? OFFSET ?`,
+        ORDER BY bm25(messages_fts, 8.0, 4.0, 2.0, 1.0) ${boost} + ${AGE} LIMIT ? OFFSET ?`,
       match, ...params, ...boostParams, limit, offset).map((r) => r.id);
     };
     const ids = run(f.terms);
@@ -172,7 +181,7 @@ export function keywordSearch(userId, q, { limit = 50, offset = 0, sc = null, re
     }
     return ids;
   }
-  return all(`SELECT m.id FROM messages m WHERE ${where.join(' AND ')} ORDER BY m.date DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map((r) => r.id);
+  return all(`SELECT m.id FROM messages m WHERE ${where.join(' AND ')} ORDER BY ${dateOrder} LIMIT ? OFFSET ?`, ...params, limit, offset).map((r) => r.id);
 }
 
 /** Embeds a query once; null when no embedding provider is available or it does not answer in time. */
@@ -216,10 +225,11 @@ export async function semanticSearch(userId, text, k = 20, sc = null) {
 }
 
 /** Reciprocal-rank fusion of keyword and semantic results. relaxed (on the array): no message had all the words. */
-export async function hybridSearch(userId, q, { limit = 50, semantic = true, sc = null } = {}) {
-  const kw = keywordSearch(userId, q, { limit, sc, relax: true });
+export async function hybridSearch(userId, q, { limit = 50, offset = 0, semantic = true, sc = null, order = 'relevance' } = {}) {
+  const kw = keywordSearch(userId, q, { limit, offset, sc, relax: true, order });
   const f = parseQuery(q);
-  if (!semantic || !f.terms.length) return kw;
+  // Fused with matches by meaning only for a first page in relevance order.
+  if (!semantic || !f.terms.length || offset || order !== 'relevance') return kw;
   // With operators most matches by meaning are filtered out below: ask for more of them.
   const sem = await semanticSearch(userId, [...f.terms.filter((t) => t !== 'OR'), ...f.bodyTerms].join(' '), hasOperators(f) ? limit * 4 : limit, sc);
   if (!sem.length) return kw;

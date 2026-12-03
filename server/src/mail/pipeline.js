@@ -74,7 +74,8 @@ export async function afterIngest(account, folder, ids, { initial = false } = {}
     if (get('SELECT 1 AS x FROM ai_insights WHERE message_id = ?', m.id)) { /* keep it */ }
     else if (settings.ai.enabled && settings.ai.autoAnalyze && analyzeHere && m.date >= cutoff) enqueue(account.user_id, 'analyze', m.id, analyzePriority(m.date));
     else run("UPDATE messages SET ai_status = 'none' WHERE id = ? AND ai_status = 'pending'", m.id);
-    if (folder.special_use !== '\\Trash' && folder.special_use !== '\\Junk') queueMemory(account.user_id, 'message', m.id);
+    // New mail is indexed for search by meaning before the backlog (priority 5), not after all pending analysis.
+    if (folder.special_use !== '\\Trash' && folder.special_use !== '\\Junk') queueMemory(account.user_id, 'message', m.id, Math.max(5, analyzePriority(m.date)));
   }
 
   if (!initial && isInbox) {

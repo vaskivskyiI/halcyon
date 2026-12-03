@@ -245,3 +245,41 @@ export async function regroupConversations() {
   run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('regroup:v1', ?)", String(Date.now()));
   if (joined) log.info(`conversations: ${joined} messages joined their conversation by subject`);
 }
+
+/** Text of a message as the search index holds it (see ingestMessage). */
+function ftsRow(m) {
+  const people = [...json(m.to_json, []), ...json(m.cc_json, [])].map((a) => `${a.name || ''} ${a.address || ''}`).join(' ');
+  return [m.subject || '', `${m.from_name || ''} ${m.from_addr || ''}`, people, String(m.body_text || '').slice(0, 30000)];
+}
+
+/**
+ * The search index checked against the mail: messages missing from it are added and rows of mail that is gone are
+ * dropped (a gap there is mail search cannot find; a stale row could even match another message with its id).
+ * Runs in small chunks after start; returns { added, removed }.
+ */
+export async function repairSearchIndex() {
+  const pause = () => new Promise((r) => setImmediate(r));
+  let added = 0, removed = 0;
+  // Newest first (what is missed most), walking down so each pass reads only the rest.
+  for (let below = Number.MAX_SAFE_INTEGER; ;) {
+    const ids = all('SELECT id FROM messages WHERE id < ? AND id NOT IN (SELECT rowid FROM messages_fts) ORDER BY id DESC LIMIT 500', below).map((r) => r.id);
+    if (!ids.length) break;
+    below = ids.at(-1);
+    db.transaction(() => {
+      for (const id of ids) {
+        const m = get('SELECT subject, from_name, from_addr, to_json, cc_json, body_text FROM messages WHERE id = ?', id);
+        if (m) { run('INSERT INTO messages_fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)', id, ...ftsRow(m)); added++; }
+      }
+    })();
+    await pause();
+  }
+  for (;;) {
+    const ids = all('SELECT rowid AS id FROM messages_fts WHERE rowid NOT IN (SELECT id FROM messages) LIMIT 500').map((r) => r.id);
+    if (!ids.length) break;
+    db.transaction(() => { for (const id of ids) run('DELETE FROM messages_fts WHERE rowid = ?', id); })();
+    removed += ids.length;
+    await pause();
+  }
+  if (added || removed) log.info(`search index repaired: ${added} messages added, ${removed} stale entries removed`);
+  return { added, removed };
+}

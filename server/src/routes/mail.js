@@ -312,15 +312,21 @@ export default async function mailRoutes(app) {
     const limit = Math.min(Number(q.limit) || 50, 200);
     if (q.q) {
       sc = searchWithin(uid, q, sc) ?? sc;
-      const found = await hybridSearch(uid, q.q, { limit: 100, semantic: q.semantic !== '0', sc });
+      // Pages of 100 matches (offset counts matches, not rows shown: a conversation shows once). Sorted by date on
+      // the server over all matches: sorting only the 100 best by date left out newer mail that ranked lower.
+      const PAGE = 100;
+      const offset = Math.max(0, Number(q.offset) || 0);
+      const order = q.order === 'date' || q.order === 'date-asc' ? q.order : 'relevance';
+      const found = await hybridSearch(uid, q.q, { limit: PAGE, offset, semantic: q.semantic !== '0', sc, order });
       if (!found.length) return { items: [], hasMore: false };
+      const more = found.length >= PAGE ? { hasMore: true, nextOffset: offset + PAGE } : { hasMore: false };
       const relaxed = !!found.relaxed;
       const rows = all(`SELECT ${LIST_COLS} FROM messages m LEFT JOIN ai_insights i ON i.message_id = m.id WHERE m.id IN (${found.map(() => '?').join(',')})`, ...found);
       const byId = new Map(rows.map((r) => [r.id, r]));
       const open = openChecker(uid);
       let hits = found.map((id) => byId.get(id)).filter(Boolean);
       if (q.threads !== '0' && getSettings(uid).ui.conversationView) hits = oneByThread(uid, hits, sc);
-      return { items: hits.map((r) => listItem(r, open)), hasMore: false, ...(relaxed && { relaxed }) };
+      return { items: hits.map((r) => listItem(r, open)), ...more, ...(relaxed && { relaxed }) };
     }
     const { where, params } = scopeFor(uid, q, sc);
     const threaded = q.threads !== '0' && getSettings(uid).ui.conversationView;
@@ -385,7 +391,9 @@ export default async function mailRoutes(app) {
     if (q.q && !relaxed) lists = lists.filter((l) => !l.relaxed);
     // Search keeps each list's ranking (own results first); lists are merged newest first.
     const items = q.q ? lists.flatMap((l) => l.items) : lists.flatMap((l) => l.items).sort((a, b) => b.date - a.date);
-    return { items: items.slice(0, limit), hasMore: lists.some((l) => l.hasMore) || items.length > limit, ...(relaxed && { relaxed: true }) };
+    // A search pages by matches: the same offset applies to every list.
+    const nextOffset = q.q ? Math.max(0, ...lists.map((l) => l.nextOffset || 0)) || undefined : undefined;
+    return { items: q.q ? items : items.slice(0, limit), hasMore: lists.some((l) => l.hasMore) || (!q.q && items.length > limit), ...(nextOffset && { nextOffset }), ...(relaxed && { relaxed: true }) };
   });
 
   // Mail of a shared space read from one's own mail (request acting per header): its inline images load without that

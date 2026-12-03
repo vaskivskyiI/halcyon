@@ -1,7 +1,7 @@
 // Periodic housekeeping: outbox delivery, snooze wake-ups, event reminders, daily brief precomputation, DAV sync.
 import { db, all, get, run, json, now } from './db/index.js';
 import { processOutbox, syncDraftsToServer } from './mail/send.js';
-import { regroupConversations } from './mail/store.js';
+import { regroupConversations, repairSearchIndex } from './mail/store.js';
 import { wakeSnoozed, finishDeletes } from './mail/actions.js';
 import { listRange } from './calendar/repo.js';
 import { eventReminder, taskReminder, dueReminders } from './notify-actions.js';
@@ -210,6 +210,7 @@ export function startScheduler() {
   const backfillAll = job('AI backfill check', async () => { for (const u of all('SELECT id FROM users')) { try { await backfillAnalysis(u.id); } catch (e) { log.error(e); } } });
   setTimeout(backfillAll, 15e3).unref();
   setTimeout(job('Regroup conversations', regroupConversations), 20e3).unref();
+  setTimeout(job('Check the search index', repairSearchIndex), 25e3).unref();
   setTimeout(job('Mark replied history', markRepliedHistory), 40e3).unref();
   setTimeout(job('Unsubscribe headers of stored mail', async () => { await backfillUnsubscribe(); await backfillListInfo(); }), 45e3).unref();
   setTimeout(job('Re-analyse open items', () => { reanalyzeOpen(); reanalyzeItems(); reanalyzeRecent(); }), 50e3).unref();
