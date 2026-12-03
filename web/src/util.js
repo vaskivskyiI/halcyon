@@ -103,8 +103,7 @@ function deskNotify(desk, title, body, onClick, { silent, tag, data }) {
     ref: typeof data?.ref === 'string' ? data.ref : '', actions: Array.isArray(data?.actions) ? data.actions : [], as: data?.as == null ? '' : String(data.as), important: !!data?.important });
 }
 
-/** data: { url, ref, actions, as } — the desktop apps draw the actions as buttons on their toasts (desktop/notify.js,
- *  windows/Halcyon/Bridge.js). */
+/** data: { url, ref, actions, as } — the desktop apps draw the actions as buttons on their toasts (desktop/notify.js). */
 export function notifyDesktop(title, body, onClick, { silent = false, tag, data } = {}) {
   const desk = window.halcyonDesktop;
   if (desk?.notify && desk.onNotification) { deskNotify(desk, title, body, onClick, { silent, tag, data }); return; }

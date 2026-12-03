@@ -346,7 +346,7 @@ export function About() {
 }
 
 // The buttons on a mail notification (server notify-actions.js), in the order picked: Android shows the first three,
-// the Windows app five, browsers two.
+// the desktop app five, browsers two.
 const MAIL_BUTTONS = { reply: 'Reply', read: 'Mark read', archive: 'Archive', delete: 'Delete', snooze: 'Snooze (tomorrow 8:00)', flag: 'Flag', spam: 'Spam' };
 const DEFAULT_BUTTONS = ['reply', 'read', 'archive', 'delete', 'snooze'];
 function MailButtons({ value, onChange }) {
@@ -360,7 +360,7 @@ function MailButtons({ value, onChange }) {
             onClick={() => onChange(i >= 0 ? on.filter((x) => x !== k) : [...on, k])}>{i >= 0 ? `${i + 1}. ` : ''}{label}</button>;
         })}
       </div>
-      <div className="small faint">In this order. The Android app shows the first three (Reply lets you answer right in the notification), the Windows app five, browsers two.</div>
+      <div className="small faint">In this order. The Android app shows the first three (Reply lets you answer right in the notification), the desktop app five, browsers two.</div>
     </div>);
 }
 

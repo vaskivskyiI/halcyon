@@ -1,6 +1,5 @@
-// Notifications of the desktop app, as rich as the lightweight Windows app's (windows/Halcyon/Toasts.cs): on Windows a
-// toast with an icon per kind (mail, important mail, calendar, task, other) and buttons (Mark read, Snooze, Done …,
-// server notify-actions.js). A toast click or button starts the app through its own protocol (halcyon-desktop:…),
+// Notifications of the desktop app: on Windows a toast with an icon per kind (mail, important mail, calendar, task,
+// other) and buttons (Mark read, Snooze, Done …, server notify-actions.js). A toast click or button starts the app through its own protocol (halcyon-desktop:…),
 // which the running app receives as a second instance (main.js) — so it also works from the notification centre after
 // the toast was gone. On macOS the buttons are the notification's actions; on Linux a click opens the place.
 const { Notification, app } = require('electron');

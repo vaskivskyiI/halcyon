@@ -517,7 +517,7 @@ export function Composer({ id, init, minimized, inline = false, windowed = false
   }, []);
   const closeReq = useRef(); // requestClose of the latest render
   // Closing the browser tab with unsaved changes asks first. A separate window of the desktop app stays open (Electron
-  // and WebView2 cancel the close without asking) and asks whether to keep the draft.
+  // cancels the close without asking) and asks whether to keep the draft.
   useEffect(() => {
     if (!dirty) return undefined;
     const h = (e) => {

@@ -89,7 +89,7 @@ function Shell() {
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, []);
-  // A button on a Windows toast (windows/Halcyon/Bridge.js): done on the server, as from the phone (POST /api/push/action).
+  // A button on a desktop toast (desktop/notify.js, util.js deskNotify): done on the server, as from the phone (POST /api/push/action).
   useEffect(() => {
     const h = (e) => {
       const { ref, action, tag, as } = e.detail || {};

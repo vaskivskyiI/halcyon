@@ -1,6 +1,6 @@
 // Separate windows, as in Outlook or Apple Mail: an email, a message being written or an attached email opens in a
-// window of its own (#/window/<kind>/…). The desktop apps make these real windows (desktop/main.js, the Windows app's
-// PopupForm); a browser opens a popup. Each window is a page of its own: what it needs is handed over through
+// window of its own (#/window/<kind>/…). The desktop app makes these real windows (desktop/main.js); a browser opens
+// a popup. Each window is a page of its own: what it needs is handed over through
 // localStorage (same origin), and it talks to the main window through a BroadcastChannel.
 
 const WIN = /^#\/?window\//;

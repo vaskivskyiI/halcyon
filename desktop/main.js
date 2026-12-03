@@ -122,7 +122,7 @@ function wireContents(wc) {
       // Another place of the app (from a separate window whose opener is gone): shown in the main window.
       if (!new URL(url).pathname.startsWith('/api/')) { openRoute(new URL(url).hash || '#/mail'); return { action: 'deny' }; }
       // Once per file while it downloads: a double click does not save two copies. A preview opens in the default app
-      // for its type (as in the Windows app); the Download button asks where to save.
+      // for its type; the Download button asks where to save.
       const file = url.replace('inline=1', 'inline=0');
       if (Date.now() - (fetching.get(file) || 0) < 120e3) return { action: 'deny' };
       fetching.set(file, Date.now());

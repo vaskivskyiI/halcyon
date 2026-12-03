@@ -1,7 +1,7 @@
 // Certificates of the user's own server that Windows / the system does not trust: a CA certificate added in the
 // Connection window (ca/), or the server's own certificate trusted by its fingerprint (pinned/<host>.pem — for a
 // self-signed one). Either is accepted only for the configured server's host, and only when the name and dates fit;
-// everything else is checked as usual. Like windows/Halcyon/Trust.cs.
+// everything else is checked as usual.
 const { app } = require('electron');
 const { X509Certificate } = require('node:crypto');
 const tls = require('node:tls');

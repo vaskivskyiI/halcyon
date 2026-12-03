@@ -1093,7 +1093,11 @@ Igor Vaskivskyi (igor.vaskivskyi@ijs.si), Jožef Stefan Institute. Repository: g
 - Phones: the bottom bar slides sideways when its buttons do not fit (edge shadows show more). Arrow keys / j k keep
   the selected message in view.
 
-### Lightweight Windows app (no migration)
+### Lightweight Windows app (no migration) — REMOVED 2026-12-03
+> Removed from the repository (`windows/`, `.github/workflows/windows.yml`): the Electron app (`desktop/`) is the only
+> Windows app. It does everything this one did, plus the local server, the offline copy and separate windows. It was
+> never in a release (v0.1.0 ships only the Electron installers). Kept below as history.
+
 - `windows/`: C# .NET 8 WinForms + WebView2 app (~1.3 MB single `Halcyon.exe`, framework-dependent: needs the .NET 8
   Desktop Runtime and the WebView2 Runtime) that shows the user's Halcyon server, the Windows counterpart of the Android
   app. Remote servers only (no local server, no offline copy: that stays the Electron app's, which keeps its own
@@ -1322,3 +1326,27 @@ Igor Vaskivskyi (igor.vaskivskyi@ijs.si), Jožef Stefan Institute. Repository: g
 Electron has no push service (`pushManager.subscribe` fails with "Registration failed - push service not available").
 `push.js` `pushState()` reports `desktop: true` when `window.halcyonDesktop` exists; Settings → Notifications explains
 that the desktop app shows notifications itself while it runs (tray, "Keep running in tray when closed", "Start at login").
+
+### One Windows app; separate windows; several attachments at once (no migration, round99)
+- **Decision (2026-12-03):** the Electron app (`desktop/`) is the only Windows app; the lightweight C#/WebView2 app
+  (`windows/`) and its workflow were deleted. New desktop features go into Electron only.
+- Separate windows (`web/src/windows.js`): `#/window/message/<id>`, `#/window/compose/<key>` (init handed over through
+  localStorage `halcyon.win.<key>`, or `/new?url=mailto:…|to=…`), `#/window/attached/<messageId>/<index>`. App.jsx renders
+  `WindowShell` (no rail) for them; `util.navigate` from such a window goes to the main window (`halcyonDesktop.openRoute`,
+  else `window.opener`). Windows talk over a BroadcastChannel (`halcyon-windows`): `sent` (the main window shows
+  Sending…/Undo, `Composer.sentToast`), `draft-open`/`draft-closed`/`drafts?` (store `windowDrafts`; a conversation does
+  not show a draft that is open in a window). Email: double-click in the list, row menu, reader button; moving/deleting
+  closes the window (`Reader standalone`). Compose: `openComposer` opens a window when `composeInWindow()` (per device,
+  localStorage `halcyon.composeWindow`, default on in the desktop app, Settings → Mail); a docked composer can pop out
+  (saved first, same draft). A dirty compose window cancels its close (Electron) and asks "Keep this draft?".
+- Electron (`desktop/main.js` `wireContents`/`wirePopup`): same-origin `#/window/…` → `BrowserWindow` (size remembered
+  per kind in `config.popupBounds`), wired like the main window; `will-prevent-unload` ignored while quitting; other
+  same-origin pages → `openRoute` in the main window.
+- Attachments (`web/src/mail/Attachments.jsx`, `AttachmentList`): tick or Ctrl+click several, "Save selected"/"Save all":
+  desktop → `halcyonDesktop.saveFiles` (folder picked once, `save:files` IPC fetches only this server's
+  `/api/messages/` files, " (2)" for names already there, toast with Show); browser → `GET
+  /api/messages/:id/attachments.zip?i=0,2.0` (round99.test.js). Pictures and text preview in the app (←/→); PDFs and
+  others open in their program as before (the server sends them sandboxed). MailView shortcuts are ignored while a
+  `.modal-back` is open.
+- NOT verified: the Electron windows themselves (only the web views, in a browser), dragging attachments out (a user
+  reported a blocked cursor in the desktop app; cause not found yet).
