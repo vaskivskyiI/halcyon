@@ -1,6 +1,7 @@
 // Halcyon desktop shell. Runs the Halcyon server locally (single-user, loopback only, secret token)
 // or connects to a remote Halcyon server (keeping a copy on this PC for offline reading, offline.js). Provides tray,
-// native notifications, unread badge, mailto: handling, start-at-login, downloads and dragging attachments out.
+// native notifications, unread badge, mailto: handling, start-at-login, downloads and dragging attachments out,
+// separate windows for an email, a message being written or an attached email (as in Outlook; web/src/windows.js).
 const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, session, dialog, net } = require('electron');
 const { fork, execFile } = require('node:child_process');
 const { setupOffline } = require('./offline.js');
@@ -14,7 +15,7 @@ const APP_ID = 'com.halcyon.mail';
 const fetching = new Map(); // attachment URL → when its download was asked for
 const openAfter = new Set(); // previews (?inline=1): downloaded to a temporary folder and opened in their app
 const configPath = () => path.join(app.getPath('userData'), 'config.json');
-const defaults = { mode: 'local', serverUrl: '', closeToTray: true, bounds: null, offline: true, offlineMB: 2048 };
+const defaults = { mode: 'local', serverUrl: '', closeToTray: true, bounds: null, popupBounds: {}, offline: true, offlineMB: 2048 };
 const loadConfig = () => { try { return { ...defaults, ...JSON.parse(fs.readFileSync(configPath(), 'utf8')) }; } catch { return { ...defaults }; } };
 const saveConfig = (c) => { fs.mkdirSync(path.dirname(configPath()), { recursive: true }); fs.writeFileSync(configPath(), JSON.stringify(c, null, 2)); };
 
@@ -88,24 +89,55 @@ function createWindow() {
   win.on('close', (e) => { if (!quitting && config.closeToTray && tray) { e.preventDefault(); win.hide(); } });
   win.on('page-title-updated', (e, title) => { e.preventDefault(); win.setTitle(title); tray?.setToolTip(title); });
 
-  // External links open in the default browser; same-origin links (attachments) download.
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  wireContents(win.webContents);
+  return win;
+}
+
+// Links of a page of the app (main window and separate windows): external ones open in the default browser; the
+// app's separate windows (#/window/…) become windows of their own; files of the server download.
+const POPUP = /#\/?window\/(message|compose|attached)\b/;
+const POPUP_SIZES = { message: [980, 860], compose: [860, 780], attached: [900, 820] };
+const popupKind = (url) => String(url).match(POPUP)?.[1] || 'message';
+function popupOptions(kind) {
+  const [width, height] = config.popupBounds?.[kind] || POPUP_SIZES[kind] || POPUP_SIZES.message;
+  return { width, height, minWidth: 420, minHeight: 360, title: 'Halcyon', icon: iconPath, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, spellcheck: true } };
+}
+function wirePopup(w, kind) {
+  wireContents(w.webContents);
+  w.on('page-title-updated', (e, title) => { e.preventDefault(); w.setTitle(title); });
+  // The next window of this kind opens as large as this one was left.
+  w.on('resized', () => {
+    if (w.isDestroyed() || w.isMinimized() || w.isMaximized() || w.isFullScreen()) return;
+    const { width, height } = w.getBounds();
+    config.popupBounds = { ...config.popupBounds, [kind]: [width, height] };
+    saveConfig(config);
+  });
+}
+function wireContents(wc) {
+  wc.setWindowOpenHandler(({ url }) => {
     if (baseUrl && url.startsWith(baseUrl)) {
       if (/\/api\/oauth\//.test(url)) return { action: 'allow' }; // OAuth popup must keep its opener
+      if (POPUP.test(url)) return { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: popupOptions(popupKind(url)) };
+      // Another place of the app (from a separate window whose opener is gone): shown in the main window.
+      if (!new URL(url).pathname.startsWith('/api/')) { openRoute(new URL(url).hash || '#/mail'); return { action: 'deny' }; }
       // Once per file while it downloads: a double click does not save two copies. A preview opens in the default app
       // for its type (as in the Windows app); the Download button asks where to save.
       const file = url.replace('inline=1', 'inline=0');
       if (Date.now() - (fetching.get(file) || 0) < 120e3) return { action: 'deny' };
       fetching.set(file, Date.now());
       if (url.includes('inline=1')) openAfter.add(file);
-      win.webContents.downloadURL(file);
+      wc.downloadURL(file);
       return { action: 'deny' };
     }
     if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(baseUrl)) { e.preventDefault(); shell.openExternal(url); } });
-  return win;
+  wc.on('did-create-window', (w, { url }) => wirePopup(w, popupKind(url)));
+  wc.on('will-navigate', (e, url) => { if (!url.startsWith(baseUrl)) { e.preventDefault(); shell.openExternal(url); } });
+  // A message being written keeps its window open while it has unsaved changes (the page asks whether to keep the
+  // draft), but never keeps the app from quitting.
+  wc.on('will-prevent-unload', (e) => { if (quitting) e.preventDefault(); });
 }
 
 function connectWindow(error, cert = false) {
@@ -213,6 +245,36 @@ const notifyHandlers = {
 };
 ipcMain.on('notify', (e, m) => { if (e.sender === win?.webContents) notify.show(m || {}, notifyHandlers); });
 ipcMain.on('notify:close', (e, tag) => notify.close(tag));
+// Several attachments at once (Save all / Save selected): into one folder the user picks, as Outlook's "Save all
+// attachments". Only files of this Halcyon server; a name already there gets " (2)".
+const savedDirs = new Set();
+function freeName(dir, name) {
+  const clean = path.basename(String(name || 'attachment')).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim() || 'attachment';
+  const ext = path.extname(clean), stem = clean.slice(0, clean.length - ext.length);
+  for (let n = 1; ; n++) { const p = path.join(dir, n === 1 ? clean : `${stem} (${n})${ext}`); if (!fs.existsSync(p)) return p; }
+}
+ipcMain.handle('save:files', async (e, files) => {
+  const list = (Array.isArray(files) ? files : []).filter((f) => baseUrl && String(f?.url || '').startsWith(`${baseUrl}/api/messages/`)).slice(0, 500);
+  if (!list.length) return null;
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: `Save ${list.length} files in…`, buttonLabel: 'Save here',
+    defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  let saved = 0, failed = 0;
+  for (const f of list) {
+    try {
+      const res = await session.defaultSession.fetch(f.url, { credentials: 'include' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      fs.writeFileSync(freeName(dir, f.name), Buffer.from(await res.arrayBuffer()), { flag: 'wx' });
+      saved++;
+    } catch { failed++; }
+  }
+  savedDirs.add(dir);
+  return { saved, failed, dir };
+});
+ipcMain.on('show:folder', (e, dir) => { if (savedDirs.has(dir)) shell.openPath(dir); });
+// A separate window shows a place of the app (a contact, the calendar…) in the main window.
+ipcMain.on('route', (e, hash) => { if (typeof hash === 'string' && /^#\//.test(hash)) openRoute(hash); });
 ipcMain.on('connect:open', () => connectWindow());
 // Certificates (trust.js) — only from the Connection window, never from a server's page.
 const fromConnect = (e) => String(e.senderFrame?.url || '').startsWith('file:') && /connect\.html/.test(e.senderFrame.url);

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   X, Minus, Maximize2, Minimize2, Send, Paperclip, Bold, Italic, Underline, Strikethrough, List, ListOrdered, Link2, Quote, RemoveFormatting,
   Sparkles, ChevronDown, Clock, FileText, Trash2, Wand2, Undo2, Languages, Image as ImageIcon, PenLine, ShieldCheck, AlertTriangle, Check,
-  AlignLeft, AlignCenter, AlignRight, IndentIncrease, IndentDecrease, Baseline, Highlighter, Redo2, SeparatorHorizontal, Type,
+  AlignLeft, AlignCenter, AlignRight, IndentIncrease, IndentDecrease, Baseline, Highlighter, Redo2, SeparatorHorizontal, Type, ExternalLink,
 } from 'lucide-react';
 import { api, stream } from '../api.js';
 import { store } from '../store.js';
@@ -13,6 +13,7 @@ import { useDismiss } from '../dismiss.js';
 import { afterSend } from './mailActions.js';
 import { openFile, claimOpen } from '../opening.js';
 import { uploadFiles, attachmentDrop } from './attachDrop.js';
+import { composeInWindow, openComposeWindow, broadcast, onBroadcast, isPopup } from '../windows.js';
 
 // Formatting choices of the editor (inline styles, which mail programs show the same way).
 const COLORS = ['#000000', '#444444', '#666666', '#999999', '#cccccc', '#ffffff', '#b91c1c', '#ea580c', '#d97706', '#ca8a04',
@@ -47,7 +48,10 @@ function ColorButton({ title, icon: Icon, none, onPick }) {
 }
 
 let seq = 0;
-export function openComposer(init = {}) {
+/** A message to write: in a window of its own (windows.js, a choice per device), else docked at the bottom of the
+ *  window. docked: here in any case (a blocked popup also lands here). */
+export function openComposer(init = {}, { docked = false } = {}) {
+  if (!docked && composeInWindow() && openComposeWindow(init)) return null;
   const id = ++seq;
   store.set((s) => ({ composers: [...s.composers.map((c) => ({ ...c, minimized: true })), { id, init, minimized: false }] }));
   return id;
@@ -205,7 +209,22 @@ const REWRITES = [['improve', 'Improve writing'], ['fix', 'Fix spelling & gramma
 const LANGS = ['English', 'Slovenian', 'German', 'French', 'Spanish', 'Italian', 'Croatian', 'Serbian', 'Ukrainian', 'Polish'];
 
 /** A compose window in the dock, or (inline) a draft shown as an editor inside its conversation; onDone after it is sent or deleted. */
-export function Composer({ id, init, minimized, inline = false, onDone }) {
+/** What is shown once a message has gone: Undo for a few seconds (also for one sent from a separate window: the
+ *  main window shows it, that one has closed). */
+export function sentToast(r, sendAt) {
+  afterSend(r);
+  const secs = store.get().settings?.mail?.undoSendSeconds || 0;
+  if (sendAt) toast(`Scheduled for ${new Date(sendAt).toLocaleString()}`);
+  else if (secs > 0) {
+    toast('Sending…', {
+      duration: secs * 1000,
+      action: { label: 'Undo', onClick: async () => { try { const c = await api.post(`/api/outbox/${r.id}/cancel`); openComposer({ ...c.payload, to: c.payload.to, html: c.payload.html, draftId: null }); } catch { toast('Too late — message already sent', { kind: 'error' }); } } },
+    });
+  } else toast('Sent');
+}
+
+// windowed: the only thing in a window of its own (#/window/compose, App.jsx): closing it closes the window.
+export function Composer({ id, init, minimized, inline = false, windowed = false, onDone }) {
   // Archives and calendar / contacts-only accounts cannot send.
   const accounts = store.use((s) => s.accounts).filter((a) => a.kind !== 'archive' && a.services?.mail !== false);
   const settings = store.use((s) => s.settings);
@@ -259,7 +278,17 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
   const draftRef = useRef(init.draftId || null);
   const setDraftId = (v) => { draftRef.current = v; setDraftIdState(v); };
   // A compose window says which draft it holds, so the conversation does not show that draft a second time.
-  useEffect(() => { if (!inline && draftId) patchComposer(id, { draftId }); }, [draftId]);
+  useEffect(() => { if (!inline && !windowed && draftId) patchComposer(id, { draftId }); }, [draftId]);
+  // A separate window tells the others which draft it holds (their conversations do not show it a second time).
+  useEffect(() => {
+    if (!windowed || !draftId) return undefined;
+    const say = () => broadcast({ type: 'draft-open', draftId });
+    say();
+    const off = onBroadcast((m) => { if (m.type === 'drafts?') say(); });
+    const bye = () => broadcast({ type: 'draft-closed', draftId });
+    window.addEventListener('pagehide', bye);
+    return () => { off(); bye(); window.removeEventListener('pagehide', bye); };
+  }, [windowed, draftId]);
   // The quoted message of a draft in its conversation is folded (it is right above); shown on demand.
   const [quoteFolded, setQuoteFolded] = useState(inline);
   const [hasQuote, setHasQuote] = useState(false);
@@ -282,7 +311,7 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
   const [importance, setImportance] = useState(init.priority || 'normal');
   const [openMenu, menuNode] = useMenu();
   const isReply = !!init.inReplyToId;
-  const close = () => { finished.current = true; clearTimeout(saveTimer.current); return inline ? onDone?.() : closeComposer(id); };
+  const close = () => { finished.current = true; clearTimeout(saveTimer.current); return inline || windowed ? onDone?.() : closeComposer(id); };
 
   const signature = (acc) => (acc?.signatureHtml ? `<div class="signature"><br>-- <br>${acc.signatureHtml}</div>` : '');
 
@@ -486,10 +515,16 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
     document.addEventListener('visibilitychange', h);
     return () => document.removeEventListener('visibilitychange', h);
   }, []);
-  // Closing the browser tab with unsaved changes asks first.
+  const closeReq = useRef(); // requestClose of the latest render
+  // Closing the browser tab with unsaved changes asks first. A separate window of the desktop app stays open (Electron
+  // and WebView2 cancel the close without asking) and asks whether to keep the draft.
   useEffect(() => {
     if (!dirty) return undefined;
-    const h = (e) => { e.preventDefault(); e.returnValue = ''; };
+    const h = (e) => {
+      if (finished.current) return;
+      e.preventDefault(); e.returnValue = '';
+      if (windowed && window.halcyonDesktop) setTimeout(() => closeReq.current?.(), 0);
+    };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, [dirty]);
@@ -502,6 +537,7 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
     if (!editor.current || !hasContent()) { if (draftId) api.del(`/api/drafts/${draftId}`).catch(() => {}); close(); return; }
     setClosing(true);
   };
+  closeReq.current = requestClose;
   const saveAndClose = async () => {
     try {
       const did = await saveNow();
@@ -527,15 +563,10 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
       // A draft from the Drafts folder becomes a Halcyon draft first, so sending also removes it from there.
       if (!p.draftId && init.serverMessageId) p = { ...p, draftId: await saveNow() };
       const r = await api.post('/api/send', sendAt ? { ...p, sendAt } : p);
+      // A separate window closes: the main window says it was sent (and offers Undo).
+      if (windowed) broadcast({ type: 'sent', r: { id: r.id, sendAt: r.sendAt }, sendAt: sendAt || null });
       close();
-      afterSend(r);
-      if (sendAt) toast(`Scheduled for ${new Date(sendAt).toLocaleString()}`);
-      else if (settings.mail.undoSendSeconds > 0) {
-        toast('Sending…', {
-          duration: settings.mail.undoSendSeconds * 1000,
-          action: { label: 'Undo', onClick: async () => { try { const c = await api.post(`/api/outbox/${r.id}/cancel`); openComposer({ ...c.payload, to: c.payload.to, html: c.payload.html, draftId: null }); } catch { toast('Too late — message already sent', { kind: 'error' }); } } },
-        });
-      } else toast('Sent');
+      if (!windowed) sentToast(r, sendAt);
     } catch (e) { toastError(e); sending.current = false; setBusySend(false); }
   };
 
@@ -546,6 +577,16 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
     if (did) await api.del(`/api/drafts/${did}`).catch(() => {});
     close();
   };
+  // Docked → a window of its own: saved first, the window continues the same draft.
+  const popOut = async () => {
+    try {
+      const did = await saveNow();
+      const { sendKey: _key, ...p } = payload();
+      if (!openComposeWindow({ ...p, draftId: did, attachments, onServer, dirty: false })) { toast('The window could not be opened (popups blocked?)', { kind: 'error' }); return; }
+      finished.current = true; close();
+    } catch (e) { toastError(e); }
+  };
+  useEffect(() => { if (windowed) document.title = subject || (isReply ? 'Reply' : 'New message'); }, [windowed, subject]);
   const saveToServer = async () => {
     try { const did = await saveNow(); const r = await api.post(`/api/drafts/${did}/save-to-server`); setOnServer(true); toast(`Draft saved in ${r.folder}`); } catch (e) { toastError(e); }
   };
@@ -581,13 +622,19 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
   // Minimized, the window shrinks to its title bar; the editor stays mounted (hidden), so what is written stays too.
   return (<>
     {minimized && <div className={`composer min ${dropOver ? 'drop-over' : ''}`} {...drop}><div className="composer-head" onClick={() => patchComposer(id, { minimized: false })}><span className="grow truncate">{subject || 'New message'}</span>{dirty && <span className="small faint">Unsaved…</span>}<button className="icon-btn" title="Close" onClick={(e) => { e.stopPropagation(); patchComposer(id, { minimized: false }); setTimeout(requestClose, 0); }}><X size={16} /></button></div></div>}
-    <div className={`composer ${max ? 'max' : ''} ${inline ? 'inline' : ''} ${dropOver ? 'drop-over' : ''}`} hidden={minimized} data-draft={draftId || undefined} {...drop}
-      onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } if (e.key === 'Escape' && !inline) patchComposer(id, { minimized: true }); }}>
+    <div className={`composer ${max ? 'max' : ''} ${inline ? 'inline' : ''} ${windowed ? 'windowed' : ''} ${dropOver ? 'drop-over' : ''}`} hidden={minimized} data-draft={draftId || undefined} {...drop}
+      onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } if (e.key === 'Escape' && !inline && !windowed) patchComposer(id, { minimized: true }); }}>
       {inline ? (
         <div className="composer-head">
           <PenLine size={14} /><span className="grow truncate">Draft</span>
           {dirty ? <span className="small faint">Unsaved changes…</span> : draftId ? <span className="small faint">{onServer ? 'Saved · Drafts folder' : 'Saved'}</span> : null}
           <button className="btn primary sm" disabled={busySend} onClick={() => send()} title="Send (Ctrl+Enter)">{busySend ? <Spinner size={13} /> : <Send size={13} />} Send</button>
+        </div>
+      ) : windowed ? (
+        <div className="composer-head">
+          <span className="grow truncate">{subject || (isReply ? 'Reply' : 'New message')}</span>
+          {dirty ? <span className="small faint">Unsaved changes…</span> : draftId ? <span className="small faint">{onServer ? 'Draft saved · Drafts folder' : 'Draft saved'}</span> : null}
+          <button className="icon-btn" onClick={requestClose} title="Close"><X size={16} /></button>
         </div>
       ) : (
       <div className="composer-head" onClick={() => patchComposer(id, { minimized: true })}>
@@ -595,6 +642,7 @@ export function Composer({ id, init, minimized, inline = false, onDone }) {
         {dirty ? <span className="small faint">Unsaved changes…</span> : draftId ? <span className="small faint" title={onServer ? 'Saved in Halcyon and in the Drafts folder of the mail server' : 'Saved in Halcyon; closing with “Save draft” also puts it into the Drafts folder'}>{onServer ? 'Draft saved · Drafts folder' : 'Draft saved'}</span> : null}
         <button className="icon-btn" onClick={(e) => { e.stopPropagation(); patchComposer(id, { minimized: true }); }} title="Minimize"><Minus size={16} /></button>
         <button className="icon-btn" onClick={(e) => { e.stopPropagation(); setMax(!max); }} title="Maximize">{max ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>
+        {!isPopup() && <button className="icon-btn desk-only" onClick={(e) => { e.stopPropagation(); popOut(); }} title="Open in a separate window"><ExternalLink size={15} /></button>}
         <button className="icon-btn" onClick={(e) => { e.stopPropagation(); requestClose(); }} title="Close"><X size={16} /></button>
       </div>
       )}

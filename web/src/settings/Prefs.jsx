@@ -6,6 +6,7 @@ import { saveSettings, loadLabels } from '../data.js';
 import { Switch, Modal, Spinner } from '../components/common.jsx';
 import { toast, toastError } from '../util.js';
 import { pushState, enablePush, disablePush, resetPushCache, setAndroidLive } from '../push.js';
+import { composeInWindow, setComposeInWindow } from '../windows.js';
 
 const useSettings = () => store.use((s) => s.settings);
 const save = (patch) => saveSettings(patch).catch(toastError);
@@ -89,6 +90,7 @@ export function MailPrefs() {
       <h2>Mail</h2>
       <Switch label="Focused inbox" hint="Split the inbox into Focused and Other using AI priority" checked={s.mail.focusedInbox} onChange={(v) => save({ mail: { focusedInbox: v } })} />
       {s.mail.focusedInbox && <FocusSenders />}
+      <ComposeWindowSwitch />
       <Switch label="Conversation view" hint="Group messages into threads" checked={s.ui.conversationView} onChange={(v) => save({ ui: { conversationView: v } })} />
       <Switch label="Load remote images automatically" hint="Off protects against tracking pixels. Images from your contacts are always shown." checked={s.mail.loadRemoteImages} onChange={(v) => save({ mail: { loadRemoteImages: v } })} />
       {'registerProtocolHandler' in navigator && !window.halcyonDesktop && <div className="row"><button className="btn" onClick={() => { try { navigator.registerProtocolHandler('mailto', `${location.origin}${location.pathname}#/compose?url=%s`); toast('Confirm the prompt in your browser to open mailto: links in Halcyon'); } catch (e) { toastError(e); } }}>Use Halcyon for mailto: links in this browser</button></div>}
@@ -360,4 +362,11 @@ function MailButtons({ value, onChange }) {
       </div>
       <div className="small faint">In this order. The Android app shows the first three (Reply lets you answer right in the notification), the Windows app five, browsers two.</div>
     </div>);
+}
+
+/** Per device: the desktop apps make real windows, a browser popups (windows.js). */
+function ComposeWindowSwitch() {
+  const [on, setOn] = useState(composeInWindow);
+  return <Switch label="Write messages in a separate window" hint="New messages, replies and forwards open in a window of their own (on this device). Double-click an email to read it in its own window."
+    checked={on} onChange={(v) => { setComposeInWindow(v); setOn(v); }} />;
 }

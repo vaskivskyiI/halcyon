@@ -3,7 +3,7 @@ import {
   Reply, ReplyAll, Forward, CloudOff, Archive, Trash2, AlertOctagon, Star, Clock, MoreHorizontal, Sparkles, Paperclip, Download, Image as ImageIcon,
   CalendarPlus, CalendarClock, CheckSquare, ListChecks, Languages, Printer, FileCode, BellOff, ArrowLeft, Tag, Folder, MailOpen, Mail as MailIcon, AlertTriangle, Check, HelpCircle, X as XIcon, MapPin, Video, RefreshCw,
   ThumbsUp, ThumbsDown, Hourglass, CornerUpLeft, PenLine, ClipboardCheck, Send, Pencil, ChevronDown, Zap, Maximize2, ShieldCheck, UserPlus, Pin, StickyNote, ChevronRight, Copy, Search,
-  ArrowUpToLine, ArrowDownToLine,
+  ArrowUpToLine, ArrowDownToLine, ExternalLink,
 } from 'lucide-react';
 import { focusMenuItems, moveFocus } from './focus.js';
 import { api, stream, onEvent } from '../api.js';
@@ -15,7 +15,9 @@ import { Avatar, useMenu, Spinner, Markdown, Modal } from '../components/common.
 import { useDismiss } from '../dismiss.js';
 import { openComposer, replyPayload, Composer } from './Composer.jsx';
 import { openFile } from '../opening.js';
-import { ATT_TYPE, attachmentDrop } from './attachDrop.js';
+import { attachmentDrop } from './attachDrop.js';
+import { AttachmentList, dragOut } from './Attachments.jsx';
+import { isPopup, openAttachedWindow, openMessageWindow } from '../windows.js';
 import { mailAction, snoozeOptions, confirmDelete, afterSend } from './mailActions.js';
 import { EventEditor, showCalendarDate } from '../calendar/CalendarView.jsx';
 import { EventPicker } from '../calendar/EventPicker.jsx';
@@ -39,7 +41,8 @@ const OPEN_UNREAD = 20;
 const bodyCache = new Map();
 const cacheBody = (k, f) => { bodyCache.delete(k); bodyCache.set(k, f); if (bodyCache.size > 300) bodyCache.delete(bodyCache.keys().next().value); };
 
-export default function Reader({ id, view, replyNow = false }) {
+// standalone: the email in a window of its own (#/window/message, App.jsx); moving or deleting it closes the window.
+export default function Reader({ id, view, replyNow = false, standalone = false }) {
   const [thread, setThread] = useState(null);
   const hits = useHits();
   // Ctrl+P in the mail view (MailView) prints the open conversation.
@@ -48,7 +51,8 @@ export default function Reader({ id, view, replyNow = false }) {
   const editorKeys = useRef(new Map());
   const editorOrder = useRef(new Map());
   const serverShown = useRef(new Set());
-  const docked = store.use((s) => s.composers.map((c) => c.draftId || c.init?.draftId).filter(Boolean).join(','));
+  // Also drafts open in a separate window (App.jsx keeps windowDrafts from what those windows say, windows.js).
+  const docked = store.use((s) => [...s.composers.map((c) => c.draftId || c.init?.draftId), ...(s.windowDrafts || [])].filter(Boolean).join(','));
   useEffect(() => {
     const h = () => printRef.current?.();
     window.addEventListener('halcyon:print', h);
@@ -63,6 +67,9 @@ export default function Reader({ id, view, replyNow = false }) {
     if (!openKey) return;
     api.get(`/api/messages/${thread.current.id}/pin`).then((r) => setPinned(r.pinned)).catch(() => {});
   }, [openKey]);
+  // Done with this email (moved, deleted): back to the list, or the separate window closes.
+  const leave = () => (standalone ? window.close() : navigate(`#/mail/${view}`));
+  useEffect(() => { if (standalone && thread?.current) document.title = thread.current.subject || '(no subject)'; }, [standalone, thread]);
   const [loading, setLoading] = useState(false);
   const [allowImages, setAllowImages] = useState(false);
   const [expanded, setExpanded] = useState(new Set());
@@ -326,7 +333,7 @@ export default function Reader({ id, view, replyNow = false }) {
   const act = (requested, extra) => {
     const action = confirmDelete(requested, target.folder?.specialUse, 1);
     if (!action) return;
-    mailAction(action, ids.length ? ids : [target.id], extra, { onDone: (undone) => { if (undone) load(); else if (['archive', 'trash', 'spam', 'move', 'snooze', 'delete'].includes(action)) navigate(`#/mail/${view}`); else load(); } });
+    mailAction(action, ids.length ? ids : [target.id], extra, { onDone: (undone) => { if (undone) load(); else if (['archive', 'trash', 'spam', 'move', 'snooze', 'delete'].includes(action)) leave(); else load(); } });
   };
   // Reply / Reply all: continue an existing draft for that message instead of starting a second one.
   async function reply(mode, msg = latest, extra = {}) {
@@ -490,8 +497,8 @@ export default function Reader({ id, view, replyNow = false }) {
     <section className="reader">
       <LinkTip />
       <div className="reader-toolbar">
-        <button className="icon-btn mobile-only" onClick={() => navigate(`#/mail/${view}`)}><ArrowLeft size={18} /></button>
-        <BackButton />
+        {!standalone && <button className="icon-btn mobile-only" onClick={() => navigate(`#/mail/${view}`)}><ArrowLeft size={18} /></button>}
+        {!standalone && <BackButton />}
         <button className="btn ghost" onClick={() => reply('reply')}><Reply size={16} /> Reply</button>
         <button className="btn ghost" onClick={() => reply('replyAll')}><ReplyAll size={16} /> All</button>
         <button className="btn ghost" onClick={() => reply('forward')}><Forward size={16} /> Forward</button>
@@ -501,7 +508,8 @@ export default function Reader({ id, view, replyNow = false }) {
         <button className="icon-btn" title="Move" onClick={moveMenu}><Folder size={17} /></button>
         <button className="icon-btn" title="Snooze" onClick={snoozeMenu}><Clock size={17} /></button>
         <button className="icon-btn" title="Flag (s)" onClick={() => act(target.isFlagged ? 'unflag' : 'flag')}><Star size={17} fill={target.isFlagged ? '#f59e0b' : 'none'} color={target.isFlagged ? '#f59e0b' : 'currentColor'} /></button>
-        {(quickSteps || []).slice(0, 3).map((q) => <button key={q.id} className="btn ghost sm" title={`Quick step: ${q.name}`} onClick={() => runQuickStep(q, ids.length ? ids : [target.id], () => navigate(`#/mail/${view}`))}><Zap size={14} /> {q.name}</button>)}
+        {(quickSteps || []).slice(0, 3).map((q) => <button key={q.id} className="btn ghost sm" title={`Quick step: ${q.name}`} onClick={() => runQuickStep(q, ids.length ? ids : [target.id], leave)}><Zap size={14} /> {q.name}</button>)}
+        {!standalone && <button className="icon-btn desk-only" title="Open in a separate window (or double-click it in the list)" onClick={() => openMessageWindow(target.id)}><ExternalLink size={16} /></button>}
         <button className="icon-btn" title="More" onClick={moreMenu}><MoreHorizontal size={17} /></button>
       </div>
       <div className="reader-scroll" ref={scroller}>
@@ -1025,30 +1033,6 @@ function DraftEditor({ edId, d, m, onDone }) {
   return <Composer id={edId} inline init={init} onDone={onDone} />;
 }
 
-/**
- * Attachments dragged out of the window into Explorer / Finder / the desktop are saved there. The browser downloads
- * them itself (DownloadURL); the desktop apps get the file ready while the mouse is down and start a real file drag.
- * Dropped inside the app — on a message being written, a draft or a person — they are attached (attachDrop.js):
- * in the browser by reference (ATT_TYPE), from the desktop apps as the file.
- */
-function dragOut(m, a) {
-  const url = new URL(api.url(`/api/messages/${m.id}/attachments/${a.index}`), location.href).href;
-  const name = String(a.filename || 'attachment').replace(/[\\/:*?"<>|]+/g, '_');
-  const desk = window.halcyonDesktop;
-  return {
-    draggable: true,
-    'data-name': a.filename,
-    onPointerDown: () => desk?.prepareDrag?.(url, name),
-    onDragStart: (e) => {
-      if (desk?.dragFile) { e.preventDefault(); desk.dragFile(url, name); return; }
-      e.dataTransfer.effectAllowed = 'copy';
-      e.dataTransfer.setData('DownloadURL', `${a.contentType || 'application/octet-stream'}:${name}:${url}`);
-      e.dataTransfer.setData('text/uri-list', url);
-      e.dataTransfer.setData(ATT_TYPE, JSON.stringify({ messageId: m.id, index: a.index, filename: a.filename, size: a.size }));
-    },
-  };
-}
-
 function MessageCard({ m, view, expanded, toggle, onReply, onShowImages, translation, onInviteChanged, onExtractEvent }) {
   const realAtts = (m.attachments || []).filter((a) => !a.inline);
   const recent = useRecentWith(m.id);
@@ -1088,11 +1072,7 @@ function MessageCard({ m, view, expanded, toggle, onReply, onShowImages, transla
         {m.blockedRemote > 0 && <div className="notice"><ImageIcon size={15} /> Remote images were blocked to protect your privacy.<span className="grow" /><button className="btn sm" onClick={onShowImages}>Show images</button></div>}
         {translation && <div className="notice" style={{ display: 'block' }}><div className="small" style={{ fontWeight: 600, marginBottom: 4 }}><Languages size={13} /> Translation</div><div style={{ whiteSpace: 'pre-wrap' }}>{translation}</div></div>}
         <div className="msg-body">{m.partial ? <Spinner size={16} /> : m.html ? <HtmlFrame html={m.html} links={links} /> : <PlainBody text={m.text} links={links} />}</div>
-        {m.attachments?.length > 0 && <div className="attachments">{m.attachments.map((a) => (
-          <a key={a.index} className="attachment" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={a.email ? 'Open the attached email' : 'Open — or drag to a folder (Explorer, desktop) to save it there'} data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(m, a, setEmail)} {...dragOut(m, a)}>
-            {a.email ? <MailIcon size={15} /> : <Paperclip size={15} />}<span className="truncate grow">{a.filename}</span><span className="faint small">{fmtSize(a.size || 0)}</span>
-            <span className="icon-btn" style={{ width: 24, height: 24 }} title="Download" onClick={(e) => { e.preventDefault(); openFile(api.url(`/api/messages/${m.id}/attachments/${a.index}`), a.filename); }}><Download size={14} /></span>
-          </a>))}</div>}
+        {m.attachments?.length > 0 && <AttachmentList messageId={m.id} list={m.attachments} onOpenEmail={(a) => setEmail({ messageId: m.id, index: a.index })} />}
       </>}
       {email && <AttachedEmail {...email} onClose={() => setEmail(null)} />}
     </div>
@@ -1110,7 +1090,7 @@ const openEmailAtt = (m, a, open) => (e) => {
  * An email attached to an email (forwarded as attachment, .eml): read like any message — its pictures, files and
  * the emails attached to it in turn (Back returns) — and answered or forwarded from here.
  */
-function AttachedEmail({ messageId, index, onClose }) {
+export function AttachedEmail({ messageId, index, onClose, standalone = false }) {
   const [path, setPath] = useState([index]);
   const cur = path[path.length - 1];
   const [d, setD] = useState(null);
@@ -1129,19 +1109,20 @@ function AttachedEmail({ messageId, index, onClose }) {
     const init = replyPayload(mode, { ...d, id: null }, store.get().accounts);
     if (mode === 'forward') init.attachments = d.attachments.map((a) => ({ fromMessageId: messageId, index: a.index, filename: a.filename, size: a.size }));
     openComposer(init);
-    onClose();
+    onClose?.();
   };
-  const file = { id: messageId };
-  return (
-    <Modal wide title={d?.subject || (err ? 'Attached email' : 'Opening the attached email…')} onClose={onClose}
-      footer={d && <>
-        {path.length > 1 && <button className="btn" onClick={back}><ArrowLeft size={14} /> Back</button>}
-        <span className="grow" />
-        <button className="btn" title="Save the email as an .eml file" onClick={() => openFile(api.url(`/api/messages/${messageId}/attachments/${cur}`), `${d.subject || 'email'}.eml`)}><Download size={14} /> Download</button>
-        <button className="btn" onClick={() => reply('forward')}><Forward size={14} /> Forward</button>
-        <button className="btn" onClick={() => reply('replyAll')}><ReplyAll size={14} /> Reply all</button>
-        <button className="btn primary" onClick={() => reply('reply')}><Reply size={14} /> Reply</button>
-      </>}>
+  useEffect(() => { if (standalone && d) document.title = d.subject || 'Attached email'; }, [standalone, d]);
+  const footer = d && <>
+    {path.length > 1 && <button className="btn" onClick={back}><ArrowLeft size={14} /> Back</button>}
+    {!standalone && !isPopup() && <button className="btn ghost desk-only" title="Open in a separate window" onClick={() => { openAttachedWindow(messageId, cur); onClose?.(); }}><ExternalLink size={14} /> Window</button>}
+    <span className="grow" />
+    <button className="btn" title="Save the email as an .eml file" onClick={() => openFile(api.url(`/api/messages/${messageId}/attachments/${cur}`), `${d.subject || 'email'}.eml`)}><Download size={14} /> Download</button>
+    <button className="btn" onClick={() => reply('forward')}><Forward size={14} /> Forward</button>
+    <button className="btn" onClick={() => reply('replyAll')}><ReplyAll size={14} /> Reply all</button>
+    <button className="btn primary" onClick={() => reply('reply')}><Reply size={14} /> Reply</button>
+  </>;
+  const body = (
+    <>
       {err && <div className="notice"><AlertTriangle size={15} /> {err}</div>}
       {!d && !err && <Spinner />}
       {d && <>
@@ -1155,15 +1136,19 @@ function AttachedEmail({ messageId, index, onClose }) {
         </div>
         {d.blockedRemote > 0 && !images && <div className="notice"><ImageIcon size={15} /> Remote images were blocked to protect your privacy.<span className="grow" /><button className="btn sm" onClick={() => setImages(true)}>Show images</button></div>}
         <div className="msg-body">{d.html ? <HtmlFrame html={d.html} /> : <PlainBody text={d.text} />}</div>
-        {d.attachments.length > 0 && <div className="attachments">{d.attachments.map((a) => (
-          <a key={a.index} className="attachment" href={api.url(`/api/messages/${messageId}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={a.email ? 'Open the attached email' : `Open ${a.filename}`}
-            data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(file, a, () => open(a.index))} {...dragOut(file, a)}>
-            {a.email ? <MailIcon size={15} /> : <Paperclip size={15} />}<span className="truncate grow">{a.filename}</span><span className="faint small">{fmtSize(a.size || 0)}</span>
-            <span className="icon-btn" style={{ width: 24, height: 24 }} title="Download" onClick={(e) => { e.preventDefault(); e.stopPropagation(); openFile(api.url(`/api/messages/${messageId}/attachments/${a.index}`), a.filename); }}><Download size={14} /></span>
-          </a>))}</div>}
+        {d.attachments.length > 0 && <AttachmentList key={cur} messageId={messageId} list={d.attachments} onOpenEmail={(a) => open(a.index)} />}
       </>}
-    </Modal>
+    </>
   );
+  if (standalone) {
+    return (
+      <section className="reader">
+        <div className="reader-toolbar">{footer}</div>
+        <div className="reader-scroll"><h1>{d?.subject || (err ? 'Attached email' : '')}</h1>{body}</div>
+      </section>
+    );
+  }
+  return <Modal wide title={d?.subject || (err ? 'Attached email' : 'Opening the attached email…')} onClose={onClose} footer={footer}>{body}</Modal>;
 }
 
 function linkify(text = '', hits = [], links = null) {

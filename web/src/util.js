@@ -1,4 +1,5 @@
 import { store } from './store.js';
+import { isPopup, showInMain } from './windows.js';
 
 // Ctrl+Z undoes what was done last, step by step: every toast with an Undo button adds its undo here (also after the
 // toast is gone), and actions without a toast (read, flag…) add theirs with pushUndo. Each one runs at most once.
@@ -59,7 +60,11 @@ export const htmlToText = (h) => { const d = document.createElement('div'); d.in
 export const addrLabel = (a) => (a?.name ? a.name : a?.address || '');
 export const addrFull = (a) => (a?.name ? `${a.name} <${a.address}>` : a?.address || '');
 
-export function navigate(hash) { if (location.hash !== hash) location.hash = hash; }
+// In a separate window (windows.js) another place of the app opens in the main window; the window stays as it is.
+export function navigate(hash) {
+  if (isPopup() && !/^#\/?window\//.test(hash)) { showInMain(hash); return; }
+  if (location.hash !== hash) location.hash = hash;
+}
 
 export function fileToBase64(file) {
   return new Promise((resolve, reject) => {

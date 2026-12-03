@@ -28,6 +28,8 @@ import { saveUpload, readUpload } from '../mail/uploads.js';
 import * as X from '../mail/extras.js';
 import { listCategories, saveCategory, categoryById, setTag, viewSql } from '../ai/custom.js';
 import { CATEGORIES } from '../ai/prompts.js';
+import { Readable } from 'node:stream';
+import { zipStream } from '../util/zip.js';
 import { openReplySql, openActionSql, suggestedActionSql, openChecker, supersededSql, waitingSql, NOISE as OPEN_NOISE, ownAddresses, repeatsOf } from '../ai/open-items.js';
 
 const LIST_COLS = `m.id, m.account_id, m.folder_id, m.uid, m.message_id, m.thread_id, m.subject, m.from_name, m.from_addr, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json,
@@ -619,6 +621,29 @@ export default async function mailRoutes(app) {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('content-security-policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
     return att.content;
+  });
+
+  // Several files of an email at once (Save all / Save selected in a browser): one ZIP. i: indexes, "2.0" = file 0 of
+  // the email attached as file 2. The desktop app saves them into a folder instead (desktop/main.js).
+  app.get('/api/messages/:id/attachments.zip', async (req, reply) => {
+    const m = get('SELECT * FROM messages WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+    const raw = m && readRaw(m);
+    if (!raw) return httpError(reply, 404, 'Not found');
+    const want = [...new Set(String(req.query.i || '').split(',').map((x) => x.trim()).filter((x) => /^\d+(\.\d+)*$/.test(x)))].slice(0, 500);
+    const files = [], used = new Set();
+    for (const index of want) {
+      const att = (await attachmentAt(raw, index).catch(() => null))?.att;
+      if (!att?.content) continue;
+      let name = String(await attachmentName(att, Number(index.split('.').pop()))).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim() || 'attachment';
+      // Two files of the same name: "report (2).pdf".
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = name.replace(/( \(\d+\))?(\.[^.]*)?$/, (all, _n, ext = '') => ` (${n})${ext}`);
+      used.add(name.toLowerCase());
+      files.push({ name, data: Buffer.from(att.content), date: m.date });
+    }
+    if (!files.length) return httpError(reply, 404, 'Not found');
+    const title = String(m.subject || 'attachments').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'attachments';
+    reply.header('content-type', 'application/zip').header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${title}.zip`)}`);
+    return reply.send(Readable.from(zipStream(files)));
   });
 
   app.get('/api/messages/:id/cid/:cid', async (req, reply) => {

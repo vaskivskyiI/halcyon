@@ -12,7 +12,9 @@ import { Toasts, useMenu, Spinner } from './components/common.jsx';
 import { toast, notifyDesktop, closeShown, navigate, textToHtml, undoLast } from './util.js';
 import Login from './Login.jsx';
 import MailView from './mail/MailView.jsx';
-import ComposerDock from './mail/Composer.jsx';
+import ComposerDock, { Composer, sentToast } from './mail/Composer.jsx';
+import Reader, { AttachedEmail } from './mail/Reader.jsx';
+import { isPopup, onBroadcast, broadcast, showInMain, takeComposeInit } from './windows.js';
 import CalendarView from './calendar/CalendarView.jsx';
 import ContactsView from './contacts/ContactsView.jsx';
 import TasksView from './tasks/TasksView.jsx';
@@ -63,7 +65,7 @@ export default function App() {
   if (!status) return <div className="empty" style={{ height: '100%', justifyContent: 'center' }}>Loading…</div>;
   if (status.error) return <div className="empty" style={{ height: '100%', justifyContent: 'center' }}>Cannot reach the Halcyon server: {status.error}<button className="btn" onClick={boot}>Retry</button></div>;
   if (!user) return <Login needsSetup={status.needsSetup} allowSignup={status.allowSignup} onDone={boot} />;
-  return <Shell />;
+  return isPopup() ? <WindowShell /> : <Shell />;
 }
 
 function Shell() {
@@ -98,6 +100,9 @@ function Shell() {
     return () => window.removeEventListener('halcyon:notification-action', h);
   }, []);
   useEffect(() => { const h = (e) => setOffline(e.detail); window.addEventListener('halcyon:offline', h); return () => window.removeEventListener('halcyon:offline', h); }, []);
+  useWindowDrafts();
+  // Sent from a separate window (it has closed): said here, with Undo.
+  useEffect(() => onBroadcast((m) => { if (m.type === 'sent' && m.r?.id) sentToast(m.r, m.sendAt); }), []);
   const reloadTimer = useRef();
   const insightTimer = useRef();
 
@@ -287,6 +292,63 @@ function Shell() {
       {taskDialog && <TaskDialog messageId={taskDialog} onClose={() => store.set({ taskDialog: null })} />}
     </div>
   );
+}
+
+/** Drafts being written in separate windows (they say so, windows.js): a conversation does not show them a second time. */
+function useWindowDrafts() {
+  useEffect(() => {
+    const off = onBroadcast((m) => {
+      if (m.type !== 'draft-open' && m.type !== 'draft-closed') return;
+      const cur = (store.get().windowDrafts || []).filter((d) => d !== m.draftId);
+      store.set({ windowDrafts: m.type === 'draft-open' ? [...cur, m.draftId] : cur });
+    });
+    broadcast({ type: 'drafts?' });
+    return off;
+  }, []);
+}
+
+/**
+ * A separate window (windows.js): one email, one message being written, or one attached email — without the left
+ * menu. Links to other places of the app (a contact, the calendar) open in the main window.
+ */
+function WindowShell() {
+  const route = useRoute();
+  const [, kind, a, b] = route;
+  const taskDialog = store.use((s) => s.taskDialog);
+  useWindowDrafts();
+  useEffect(() => {
+    const h = (e) => {
+      const el = e.target.closest?.('a[href^="#/"]');
+      if (!el || e.button !== 0 || /^#\/?window\//.test(el.getAttribute('href'))) return;
+      e.preventDefault();
+      showInMain(el.getAttribute('href'));
+    };
+    document.addEventListener('click', h);
+    return () => document.removeEventListener('click', h);
+  }, []);
+  return (
+    <div className="app window-app">
+      <main className="main">
+        {kind === 'message' && <Reader key={a} id={Number(a)} view="unified" standalone />}
+        {kind === 'attached' && <AttachedEmail key={`${a}:${b}`} messageId={Number(a)} index={b} standalone />}
+        {kind === 'compose' && <ComposeWindow k={String(a || '').split('?')[0]} />}
+      </main>
+      <ComposerDock />
+      <Toasts />
+      {taskDialog && <TaskDialog messageId={taskDialog} onClose={() => store.set({ taskDialog: null })} />}
+    </div>
+  );
+}
+
+/** #/window/compose/<key> (handed over by openComposeWindow), or /new?url=mailto:… | ?to=…&subject=…&body=… */
+function ComposeWindow({ k }) {
+  const [init] = useState(() => {
+    const handed = k && takeComposeInit(k);
+    if (handed) return handed;
+    const q = new URLSearchParams(location.hash.split('?')[1] || '');
+    return q.get('url') ? parseMailto(q.get('url')) : { to: q.get('to') ? q.get('to').split(',') : [], subject: q.get('subject') || '', html: q.get('body') ? textToHtml(q.get('body')) : undefined };
+  });
+  return <Composer id={0} init={init} windowed onDone={() => window.close()} />;
 }
 
 /** Who is signed in, at the bottom of the left menu. Signing out ends the session in every app of the suite. */

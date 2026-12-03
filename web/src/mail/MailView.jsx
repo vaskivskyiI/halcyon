@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   Inbox, Star, Clock, History, Send, Users, FileText, Archive, Trash2, AlertOctagon, Folder, Tag, Search, PenSquare, Sparkles, Reply, MailOpen, Mail as MailIcon, Newspaper,
   ChevronDown, ChevronRight, Paperclip, CalendarPlus, Menu as MenuIcon, X, Plus, CornerUpLeft, Flame, CheckSquare, Square, RefreshCw, AlertTriangle, Send as SendIcon, Hash, Hourglass, Reply as ReplyIcon, Forward as ForwardIcon, ArrowUpDown, Check,
-  ClipboardCheck, SlidersHorizontal, Pencil, Pin, PenLine, StickyNote, MoreHorizontal, Printer, ArrowUpToLine, ArrowDownToLine,
+  ClipboardCheck, SlidersHorizontal, Pencil, Pin, PenLine, StickyNote, MoreHorizontal, Printer, ArrowUpToLine, ArrowDownToLine, ExternalLink,
 } from 'lucide-react';
 import { focusMenuItems } from './focus.js';
 import { printMail } from './print.js';
@@ -17,6 +17,7 @@ import { loadFolders, loadLabels, saveSettings } from '../data.js';
 import { openComposer } from './Composer.jsx';
 import { attachmentDrop } from './attachDrop.js';
 import Reader from './Reader.jsx';
+import { openMessageWindow } from '../windows.js';
 import SendersList from './Senders.jsx';
 import SubscriptionsList from './Subscriptions.jsx';
 import AnalyzeOld from '../components/AnalyzeOld.jsx';
@@ -691,6 +692,7 @@ function MessageList({ view, openId, onMenu }) {
     const onKey = (e) => {
       if (e.target.closest('input, textarea, [contenteditable=true], select') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (store.get().composers.some((c) => !c.minimized)) return;
+      if (document.querySelector('.modal-back')) return; // a dialog (attachment preview, attached email) has the keys
       const idx = shownItems.findIndex((m) => m.id === openId);
       const cur = shownItems[idx];
       const k = e.key;
@@ -766,6 +768,7 @@ function MessageList({ view, openId, onMenu }) {
     // Right-click selects what it acts on, so it is visible which messages a menu choice applies to.
     if (!selected.has(m.id) && selected.size) setSelected(new Set());
     openMenu(e, [
+      { label: 'Open in a separate window', icon: ExternalLink, hint: 'double-click', onClick: () => openMessageWindow(m.id) },
       { label: 'Reply', icon: Reply, onClick: () => { open(m); setTimeout(() => window.dispatchEvent(new CustomEvent('halcyon:reply', { detail: { mode: 'reply' } })), 300); } },
       { label: m.isRead ? 'Mark as unread' : 'Mark as read', icon: m.isRead ? MailIcon : MailOpen, onClick: () => act(m.isRead ? 'unread' : 'read', {}, ids) },
       { label: m.isFlagged ? 'Unflag' : 'Flag', icon: Star, onClick: () => act(m.isFlagged ? 'unflag' : 'flag', {}, ids) },
@@ -979,6 +982,8 @@ function Row({ m, selected, checked, threaded, onClick, onContextMenu, onCheck, 
   return (
     <div className={`swipe-wrap ${dx > 0 ? `go-right ${dx > 90 ? 'armed' : ''}` : dx < 0 ? `go-left ${dx < -90 ? 'armed' : ''}` : ''}`} data-right={SWIPES[right]} data-left={SWIPES[left]}>
     <div data-id={m.id} className={`msg-row ${unread ? 'unread' : 'read'} ${important ? 'important' : ''} ${expired ? 'expired' : ''} ${selected ? 'selected' : ''}`} onClick={(e) => { if (Math.abs(dx) > 5) return; onClick(e); }} onContextMenu={onContextMenu} draggable
+      // Double-click: the email in a window of its own, as in Outlook (not on a phone, where there are no windows).
+      onDoubleClick={(e) => { if (!e.target.closest('button, input') && !matchMedia('(max-width: 760px)').matches) openMessageWindow(m.id); }}
       {...swipe} style={dx ? { transform: `translateX(${dx}px)`, transition: 'none' } : undefined}
       onDragStart={(e) => { e.dataTransfer.setData('application/x-halcyon', JSON.stringify({ ids: dragIds, threads: threaded })); e.dataTransfer.effectAllowed = 'copyMove'; dragBadge(e, dragIds.length > 1 ? `${dragIds.length} conversations` : m.subject || '(no subject)'); }}>
       <div onClick={(e) => { e.stopPropagation(); onCheck(); }} style={{ cursor: 'pointer' }}>

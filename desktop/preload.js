@@ -24,4 +24,9 @@ contextBridge.exposeInMainWorld('halcyonDesktop', {
   dragFile: (url, name) => ipcRenderer.send('drag:start', { url, name }),
   // A file on this PC (to import into an archive, read where it is by the local server).
   pickFile: (opts) => ipcRenderer.invoke('pick:file', opts),
+  // Several attachments saved into one folder the user picks: { saved, failed, dir } or null; then shown in Explorer.
+  saveFiles: (files) => ipcRenderer.invoke('save:files', files),
+  showFolder: (dir) => ipcRenderer.send('show:folder', dir),
+  // From a separate window (an email, a message being written): a place of the app shown in the main window.
+  openRoute: (hash) => ipcRenderer.send('route', String(hash || '')),
 });

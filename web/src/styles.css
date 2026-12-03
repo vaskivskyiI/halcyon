@@ -161,6 +161,17 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .composer.min { height: 44px; width: 300px; }
 .composer[hidden] { display: none; }
 .composer.max { position: fixed; inset: 30px 60px; width: auto; height: auto; border-radius: 12px; z-index: 60; }
+.composer.windowed { width: auto; max-width: none; height: 100%; flex: 1; border: 0; border-radius: 0; box-shadow: none; }
+.composer.windowed .composer-head { cursor: default; border-radius: 0; }
+.window-app > .main { flex-direction: column; }
+.att-bar { display: flex; align-items: center; gap: 8px; padding: 0 14px 6px; color: var(--text-2); }
+.attachment { cursor: pointer; }
+.attachment input[type=checkbox] { margin: 0; }
+.attachment.checked { border-color: var(--accent); background: var(--accent-soft); }
+.attachment:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.att-preview { display: flex; justify-content: center; align-items: center; min-height: 200px; }
+.att-preview img { max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 6px; background: repeating-conic-gradient(#8881 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+.att-preview-text { white-space: pre-wrap; word-break: break-word; max-height: 70vh; overflow: auto; margin: 0; font-size: 13px; }
 .composer.inline { width: auto; max-width: none; height: auto; border-radius: 12px; box-shadow: none; margin: 0 0 12px; border-color: var(--accent); }
 .composer.inline .composer-head { cursor: default; border-radius: 12px 12px 0 0; }
 .composer.inline .editor { max-height: 60vh; min-height: 140px; }
