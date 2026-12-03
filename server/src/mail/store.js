@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { tracked } from '../util/activity.js';
 import { workerPool } from '../util/workers.js';
-import { simpleParse, digestAndSave, findIcs, inviteText, actingSender } from './parse.js';
+import { simpleParse, digestAndSave, findIcs, inviteText, actingSender, isEmailAttachment } from './parse.js';
 import { db, get, run, all, json, now } from '../db/index.js';
 import { config } from '../config.js';
 import { sha1 } from '../util/crypto.js';
@@ -98,6 +98,29 @@ export function flagsToCols(flags) {
 export async function parseRaw(raw) {
   // Tracked: a large message keeps the CPU busy here (admin activity view).
   return tracked('parse', 'Read email (mailparser)', { kb: Math.round(raw.length / 1024) }, () => simpleParse(raw));
+}
+
+/**
+ * An attachment of a raw message by its index. "2.0" is attachment 0 of the email attached as attachment 2 (emails
+ * forwarded as attachments, as deep as they go). Returns { att, parsed } (parsed: the email it is in), or null.
+ */
+export async function attachmentAt(raw, index) {
+  const steps = String(index).split('.');
+  if (steps.length > 8 || !steps.every((s) => /^\d+$/.test(s))) return null;
+  let parsed = await parseRaw(raw);
+  for (let i = 0; ; i++) {
+    const att = parsed.attachments?.[Number(steps[i])];
+    if (!att) return null;
+    if (i === steps.length - 1) return { att, parsed };
+    if (!isEmailAttachment(att)) return null;
+    parsed = await parseRaw(att.content);
+  }
+}
+
+/** The email attached at index (see attachmentAt), parsed; null when that attachment is not an email. */
+export async function attachedEmail(raw, index) {
+  const hit = await attachmentAt(raw, index);
+  return hit && isEmailAttachment(hit.att) ? parseRaw(hit.att.content) : null;
 }
 
 // New mail is parsed in worker threads (parse-worker.js): taking a large or tricky message apart keeps the CPU busy for

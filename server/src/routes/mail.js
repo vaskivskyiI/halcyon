@@ -2,7 +2,8 @@ import { tasksLinkedTo } from '../calendar/task-links.js';
 import { db, get, all, run, json, now, update, tx } from '../db/index.js';
 import { requireUser } from '../auth.js';
 import { ids, httpError } from './util.js';
-import { serializeMessage, readRaw, parseRaw, messageRow, senderOf, inviteText, icsOf } from '../mail/store.js';
+import { serializeMessage, readRaw, parseRaw, messageRow, senderOf, inviteText, icsOf, attachmentAt, attachedEmail } from '../mail/store.js';
+import { addrList, attachmentName, isEmailAttachment } from '../mail/parse.js';
 import { sanitizeEmailHtml, htmlToText } from '../mail/sanitize.js';
 import * as actions from '../mail/actions.js';
 import { queueSend, cancelSend, buildMime, saveDraft, saveDraftToServer, deleteDraft, draftFromMessage } from '../mail/send.js';
@@ -416,6 +417,9 @@ export default async function mailRoutes(app) {
     return out;
   }
   const OPEN_UNREAD = 20;
+  // Attached emails open in the reader; stored before they were named by subject, they show as "Attached email".
+  const withEmailFlag = (a) => (!isEmailAttachment(a) ? a
+    : { ...a, email: true, filename: /^attachment-\d+$/.test(a.filename) ? 'Attached email.eml' : a.filename });
   // lite: without its body (a folded message of a conversation; the reader asks for it when it is unfolded).
   function fullMessage(userId, m, allowRemote, lite = false) {
     const settings = getSettings(userId);
@@ -425,7 +429,7 @@ export default async function mailRoutes(app) {
     const ins = get('SELECT * FROM ai_insights WHERE message_id = ?', m.id);
     const folder = get('SELECT id, name, special_use FROM folders WHERE id = ?', m.folder_id);
     return serializeMessage(m, {
-      html, text: m.body_text || (!m.body_html && m.calendar_ics ? inviteText(m.calendar_ics) : m.body_text), blockedRemote, attachments: json(m.attachments_json, []).filter((a) => !a.inline),
+      html, text: m.body_text || (!m.body_html && m.calendar_ics ? inviteText(m.calendar_ics) : m.body_text), blockedRemote, attachments: json(m.attachments_json, []).filter((a) => !a.inline).map(withEmailFlag),
       listUnsubscribe: m.list_unsubscribe, unsubscribe: unsubscribePlan(m), placement: settings.mail.focusedInbox && folder?.special_use === '\\Inbox' ? placementOf(m.id) : null, insight: serializeInsight(ins), folder: folder && { id: folder.id, name: folder.name, specialUse: folder.special_use },
       senderContactId: sender?.id || null, ...(lite ? { text: null, partial: true } : {}),
       myCategories: all("SELECT category_id AS id FROM message_tags WHERE message_id = ? AND source IN ('ai', 'user')", m.id).map((x) => x.id),
@@ -574,20 +578,26 @@ export default async function mailRoutes(app) {
     return raw;
   });
 
-  async function attachmentOf(userId, id, pick) {
+  // in: the index of an attached email (see attachmentAt) whose own parts are meant, else the message's.
+  async function attachmentOf(userId, id, pick, inEmail) {
     const m = get('SELECT * FROM messages WHERE id = ? AND user_id = ?', id, userId);
     const raw = m && readRaw(m);
     if (!raw) return null;
-    const parsed = await parseRaw(raw);
-    return pick(parsed.attachments || []);
+    const parsed = inEmail ? await attachedEmail(raw, inEmail) : await parseRaw(raw);
+    return parsed && pick(parsed.attachments || []);
   }
 
   app.get('/api/messages/:id/attachments/:index', async (req, reply) => {
-    const att = await attachmentOf(req.user.id, req.params.id, (list) => list[Number(req.params.index)]);
+    const m = get('SELECT * FROM messages WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+    const raw = m && readRaw(m);
+    const att = raw && (await attachmentAt(raw, req.params.index))?.att;
     if (!att) return httpError(reply, 404, 'Not found');
-    reply.header('content-type', att.contentType || 'application/octet-stream');
-    const disp = req.query.inline === '1' && /^(image\/|application\/pdf|text\/plain)/.test(att.contentType) ? 'inline' : 'attachment';
-    reply.header('content-disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(att.filename || 'attachment')}`);
+    // Bounce reports (why a message was not delivered) and header-only copies are text: shown, not downloaded as .tmp.
+    const report = req.query.inline === '1' && /^(message\/(delivery-status|disposition-notification|global-delivery-status)|text\/rfc822-headers)/i.test(att.contentType || '');
+    reply.header('content-type', report ? 'text/plain; charset=utf-8' : att.contentType || 'application/octet-stream');
+    const disp = report || (req.query.inline === '1' && /^(image\/|application\/pdf|text\/plain)/.test(att.contentType)) ? 'inline' : 'attachment';
+    const name = await attachmentName(att, Number(req.params.index.split('.').pop()));
+    reply.header('content-disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(name)}`);
     reply.header('x-content-type-options', 'nosniff');
     reply.header('content-security-policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
     return att.content;
@@ -595,12 +605,35 @@ export default async function mailRoutes(app) {
 
   app.get('/api/messages/:id/cid/:cid', async (req, reply) => {
     const cid = decodeURIComponent(req.params.cid).replace(/^<|>$/g, '');
-    const att = await attachmentOf(req.user.id, req.params.id, (list) => list.find((a) => (a.cid || '').replace(/^<|>$/g, '') === cid));
+    const att = await attachmentOf(req.user.id, req.params.id, (list) => list.find((a) => (a.cid || '').replace(/^<|>$/g, '') === cid), req.query.in);
     if (!att || !/^image\//.test(att.contentType)) return httpError(reply, 404, 'Not found');
     reply.header('content-type', att.contentType);
     reply.header('cache-control', 'private, max-age=86400');
     reply.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox"); // e.g. scripted SVG opened directly
     return att.content;
+  });
+
+  // An email attached to this one (forwarded as attachment, .eml), to read it here: cleaned like any message, its
+  // pictures and files served from inside it (?in= / "2.0"), remote images blocked unless allowed.
+  app.get('/api/messages/:id/attachments/:index/email', async (req, reply) => {
+    const m = get('SELECT * FROM messages WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+    const raw = m && readRaw(m);
+    const p = raw && await attachedEmail(raw, req.params.index).catch(() => null);
+    if (!p) return httpError(reply, 404, 'This attachment is not an email that can be read');
+    const index = req.params.index;
+    const from = addrList(p.from)[0] || { name: '', address: '' };
+    const trusted = req.query.images === '1' || getSettings(req.user.id).mail.loadRemoteImages || !!contactByEmail(req.user.id, from.address);
+    let html = null, blockedRemote = 0;
+    if (p.html) {
+      ({ html, blockedRemote } = sanitizeEmailHtml(p.html, { messageId: m.id, allowRemote: trusted }));
+      html = html.replace(/(\/api\/messages\/\d+\/cid\/[^"'\s?]+)/g, `$1?in=${index}${req.person ? `&as=${req.user.id}` : ''}`);
+    }
+    const attachments = await Promise.all((p.attachments || []).map(async (a, i) => ({
+      index: `${index}.${i}`, filename: await attachmentName(a, i), contentType: a.contentType, size: a.size, inline: a.contentDisposition === 'inline' && !!a.cid, email: isEmailAttachment(a) || undefined })));
+    return {
+      id: m.id, index, accountId: m.account_id, subject: p.subject || '', from, to: addrList(p.to), cc: addrList(p.cc), replyTo: addrList(p.replyTo),
+      date: p.date ? p.date.getTime() : null, html, text: p.text || (p.html ? htmlToText(p.html) : ''), blockedRemote, attachments: attachments.filter((a) => !a.inline),
+    };
   });
 
   app.post('/api/messages/actions', async (req, reply) => {

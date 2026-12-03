@@ -11,7 +11,8 @@ import { linkifyHtml, mailText } from './sanitize.js';
 import { notify } from '../util/events.js';
 import { logger } from '../util/log.js';
 import { crlf } from '../util/crlf.js';
-import { parseRaw } from './store.js';
+import { parseRaw, attachmentAt } from './store.js';
+import { attachmentName } from './parse.js';
 import { readUpload, saveUpload } from './uploads.js';
 import { textToHtml } from '../util/text.js';
 
@@ -43,9 +44,8 @@ export async function buildMime(account, p) {
       const m = messageRow(a.fromMessageId);
       const raw = m && readRaw(m);
       if (!raw) continue;
-      const parsed = await parseRaw(raw);
-      const att = parsed.attachments?.[a.index];
-      if (att) attachments.push({ filename: att.filename, content: att.content, contentType: att.contentType, cid: att.cid });
+      const att = (await attachmentAt(raw, a.index))?.att; // also a file of an attached email ("2.0")
+      if (att) attachments.push({ filename: await attachmentName(att, Number(String(a.index).split('.').pop())), content: att.content, contentType: att.contentType, cid: att.cid });
     } else if (a.uploadId) {
       const u = readUpload(account.user_id, a.uploadId);
       if (!u) throw new Error(`The attachment “${a.filename || 'file'}” is no longer available — attach it again`);

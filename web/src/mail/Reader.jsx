@@ -11,7 +11,7 @@ import { store } from '../store.js';
 import { BackButton, jump } from '../back.js';
 import { extraMenuItems, runQuickStep } from './extras.js';
 import { fmtFull, fmtSize, addrLabel, addrFull, toast, toastError, navigate, textToHtml, escapeHtml, CATEGORY_COLORS } from '../util.js';
-import { Avatar, useMenu, Spinner, Markdown } from '../components/common.jsx';
+import { Avatar, useMenu, Spinner, Markdown, Modal } from '../components/common.jsx';
 import { useDismiss } from '../dismiss.js';
 import { openComposer, replyPayload, Composer } from './Composer.jsx';
 import { openFile } from '../opening.js';
@@ -612,6 +612,7 @@ function threadFiles(msgs) {
 
 function ThreadFiles({ files, onShow }) {
   const [q, setQ] = useState('');
+  const [email, setEmail] = useState(null);
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const list = files.filter(({ m, a }) => { const s = `${a.filename} ${m.from.name || ''} ${m.from.address}`.toLowerCase(); return words.every((w) => s.includes(w)); });
   return (
@@ -620,12 +621,13 @@ function ThreadFiles({ files, onShow }) {
       {list.map(({ m, a, times }) => (
         <div key={`${m.id}:${a.index}`} className="thread-file">
           <Paperclip size={14} />
-          <a className="grow truncate" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={`Open ${a.filename}`} {...dragOut(m, a)}>{a.filename}</a>
+          <a className="grow truncate" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={`Open ${a.filename}`} data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(m, a, setEmail)} {...dragOut(m, a)}>{a.filename}</a>
           <button className="link-btn small truncate meta" title="Show the email with this file" onClick={() => onShow(m.id)}>{m.from.name || m.from.address} · {new Date(m.date).toLocaleDateString()}{times > 1 ? ` · sent ${times} times` : ''}</button>
           <span className="faint small size">{fmtSize(a.size || 0)}</span>
           <button className="icon-btn" style={{ width: 24, height: 24 }} title="Download" onClick={() => openFile(api.url(`/api/messages/${m.id}/attachments/${a.index}`), a.filename)}><Download size={14} /></button>
         </div>))}
       {!list.length && <div className="small faint">No file matches.</div>}
+      {email && <AttachedEmail {...email} onClose={() => setEmail(null)} />}
     </div>
   );
 }
@@ -1051,6 +1053,7 @@ function MessageCard({ m, view, expanded, toggle, onReply, onShowImages, transla
   const realAtts = (m.attachments || []).filter((a) => !a.inline);
   const recent = useRecentWith(m.id);
   const links = useLinkChecks(m, expanded);
+  const [email, setEmail] = useState(null); // an attached email being read
   return (
     <div className={`card msg-card ${expanded ? '' : 'collapsed'}`} data-msg={m.id}>
       <div className="msg-card-head" data-addr-scope onClick={toggle}>
@@ -1069,8 +1072,8 @@ function MessageCard({ m, view, expanded, toggle, onReply, onShowImages, transla
             : <div className="small muted truncate">{realAtts.length > 0 && <><Paperclip size={11} /> {realAtts.length} · </>}{m.snippet}</div>}
           {/* Attachments right under the header, so they are not missed below a long message. */}
           {expanded && realAtts.length > 0 && <div className="att-chips" onClick={(e) => e.stopPropagation()}>
-            {realAtts.map((a) => <a key={a.index} className="att-chip" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={`${a.filename} · ${fmtSize(a.size || 0)} — drag to a folder to save it there`} {...dragOut(m, a)}>
-              <Paperclip size={11} /><span className="truncate">{a.filename}</span></a>)}
+            {realAtts.map((a) => <a key={a.index} className="att-chip" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={`${a.filename} · ${fmtSize(a.size || 0)} — ${a.email ? 'open the email' : 'drag to a folder to save it there'}`} data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(m, a, setEmail)} {...dragOut(m, a)}>
+              {a.email ? <MailIcon size={11} /> : <Paperclip size={11} />}<span className="truncate">{a.filename}</span></a>)}
           </div>}
         </div>
         {expanded && <div className="row" onClick={(e) => e.stopPropagation()}>
@@ -1086,12 +1089,80 @@ function MessageCard({ m, view, expanded, toggle, onReply, onShowImages, transla
         {translation && <div className="notice" style={{ display: 'block' }}><div className="small" style={{ fontWeight: 600, marginBottom: 4 }}><Languages size={13} /> Translation</div><div style={{ whiteSpace: 'pre-wrap' }}>{translation}</div></div>}
         <div className="msg-body">{m.partial ? <Spinner size={16} /> : m.html ? <HtmlFrame html={m.html} links={links} /> : <PlainBody text={m.text} links={links} />}</div>
         {m.attachments?.length > 0 && <div className="attachments">{m.attachments.map((a) => (
-          <a key={a.index} className="attachment" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title="Open — or drag to a folder (Explorer, desktop) to save it there" {...dragOut(m, a)}>
-            <Paperclip size={15} /><span className="truncate grow">{a.filename}</span><span className="faint small">{fmtSize(a.size || 0)}</span>
+          <a key={a.index} className="attachment" href={api.url(`/api/messages/${m.id}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={a.email ? 'Open the attached email' : 'Open — or drag to a folder (Explorer, desktop) to save it there'} data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(m, a, setEmail)} {...dragOut(m, a)}>
+            {a.email ? <MailIcon size={15} /> : <Paperclip size={15} />}<span className="truncate grow">{a.filename}</span><span className="faint small">{fmtSize(a.size || 0)}</span>
             <span className="icon-btn" style={{ width: 24, height: 24 }} title="Download" onClick={(e) => { e.preventDefault(); openFile(api.url(`/api/messages/${m.id}/attachments/${a.index}`), a.filename); }}><Download size={14} /></span>
           </a>))}</div>}
       </>}
+      {email && <AttachedEmail {...email} onClose={() => setEmail(null)} />}
     </div>
+  );
+}
+
+// Click on an attachment: an attached email opens in the reader (AttachedEmail), any other file as before.
+const openEmailAtt = (m, a, open) => (e) => {
+  if (!a.email || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  open({ messageId: m.id, index: a.index });
+};
+
+/**
+ * An email attached to an email (forwarded as attachment, .eml): read like any message — its pictures, files and
+ * the emails attached to it in turn (Back returns) — and answered or forwarded from here.
+ */
+function AttachedEmail({ messageId, index, onClose }) {
+  const [path, setPath] = useState([index]);
+  const cur = path[path.length - 1];
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const [images, setImages] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setErr(null);
+    api.get(`/api/messages/${messageId}/attachments/${cur}/email${images ? '?images=1' : ''}`).then((x) => live && setD(x)).catch((e) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [cur, images]);
+  const open = (i) => { setD(null); setImages(false); setPath([...path, i]); };
+  const back = () => { setD(null); setImages(false); setPath(path.slice(0, -1)); };
+  // Not a message of this mailbox: a reply or forward starts a new conversation, from the account it arrived in.
+  const reply = (mode) => {
+    const init = replyPayload(mode, { ...d, id: null }, store.get().accounts);
+    if (mode === 'forward') init.attachments = d.attachments.map((a) => ({ fromMessageId: messageId, index: a.index, filename: a.filename, size: a.size }));
+    openComposer(init);
+    onClose();
+  };
+  const file = { id: messageId };
+  return (
+    <Modal wide title={d?.subject || (err ? 'Attached email' : 'Opening the attached email…')} onClose={onClose}
+      footer={d && <>
+        {path.length > 1 && <button className="btn" onClick={back}><ArrowLeft size={14} /> Back</button>}
+        <span className="grow" />
+        <button className="btn" title="Save the email as an .eml file" onClick={() => openFile(api.url(`/api/messages/${messageId}/attachments/${cur}`), `${d.subject || 'email'}.eml`)}><Download size={14} /> Download</button>
+        <button className="btn" onClick={() => reply('forward')}><Forward size={14} /> Forward</button>
+        <button className="btn" onClick={() => reply('replyAll')}><ReplyAll size={14} /> Reply all</button>
+        <button className="btn primary" onClick={() => reply('reply')}><Reply size={14} /> Reply</button>
+      </>}>
+      {err && <div className="notice"><AlertTriangle size={15} /> {err}</div>}
+      {!d && !err && <Spinner />}
+      {d && <>
+        <div className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
+          <Avatar name={d.from.name} email={d.from.address} />
+          <div className="grow" style={{ minWidth: 0 }}>
+            <div className="row" style={{ gap: 6 }}><b className="truncate">{d.from.name || d.from.address || 'Unknown sender'}</b>{d.from.name && <span className="small faint truncate">&lt;{d.from.address}&gt;</span>}<span className="grow" />{d.date && <span className="small muted" style={{ flex: 'none' }}>{fmtFull(d.date)}</span>}</div>
+            {d.to.length > 0 && <div className="small muted truncate">To: {d.to.map(addrFull).join(', ')}</div>}
+            {d.cc.length > 0 && <div className="small muted truncate">Cc: {d.cc.map(addrFull).join(', ')}</div>}
+          </div>
+        </div>
+        {d.blockedRemote > 0 && !images && <div className="notice"><ImageIcon size={15} /> Remote images were blocked to protect your privacy.<span className="grow" /><button className="btn sm" onClick={() => setImages(true)}>Show images</button></div>}
+        <div className="msg-body">{d.html ? <HtmlFrame html={d.html} /> : <PlainBody text={d.text} />}</div>
+        {d.attachments.length > 0 && <div className="attachments">{d.attachments.map((a) => (
+          <a key={a.index} className="attachment" href={api.url(`/api/messages/${messageId}/attachments/${a.index}?inline=1`)} target="_blank" rel="noreferrer" title={a.email ? 'Open the attached email' : `Open ${a.filename}`}
+            data-in-app={a.email ? 1 : undefined} onClick={openEmailAtt(file, a, () => open(a.index))} {...dragOut(file, a)}>
+            {a.email ? <MailIcon size={15} /> : <Paperclip size={15} />}<span className="truncate grow">{a.filename}</span><span className="faint small">{fmtSize(a.size || 0)}</span>
+            <span className="icon-btn" style={{ width: 24, height: 24 }} title="Download" onClick={(e) => { e.preventDefault(); e.stopPropagation(); openFile(api.url(`/api/messages/${messageId}/attachments/${a.index}`), a.filename); }}><Download size={14} /></span>
+          </a>))}</div>}
+      </>}
+    </Modal>
   );
 }
 

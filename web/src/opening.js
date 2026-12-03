@@ -29,6 +29,8 @@ export function installOpenGuard() {
     if (!a || !ATTACHMENT.test(a.getAttribute('href') || '')) return;
     const own = e.target.closest('.icon-btn, button');
     if (own && a.contains(own)) return;
+    // Opened inside the app (an attached email in the reader), unless asked for in a new tab.
+    if (a.hasAttribute('data-in-app') && !e.ctrlKey && !e.metaKey && !e.shiftKey) return;
     if (!claimOpen(a.href, a.dataset.name)) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 }

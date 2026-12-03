@@ -23,6 +23,25 @@ export function actingSender(headers, from) {
 
 export const simpleParse = (raw) => simpleParser(raw, { skipImageLinks: true, skipTextToHtml: false, keepCidLinks: true });
 
+/** An email attached to an email (forwarded as attachment): message/rfc822, or a file named .eml. */
+export const isEmailAttachment = (a) => /^message\/rfc822/i.test(a?.contentType || '') || /\.eml$/i.test(a?.filename || '');
+
+/**
+ * The file name of an attachment; an attached email without one (most are sent so) is named by its subject, as
+ * Outlook and Thunderbird do, instead of "attachment-2". Only its header block is read.
+ */
+export async function attachmentName(a, i) {
+  // Outlook names every email it forwards as attachment the same; the subject says which one it is.
+  if (a.filename && !/^ForwardedMessage\.eml$/i.test(a.filename)) return a.filename;
+  if (/^message\/rfc822/i.test(a.contentType || '') && a.content?.length) {
+    const end = a.content.indexOf('\r\n\r\n');
+    const head = a.content.subarray(0, end > 0 ? end + 4 : Math.min(a.content.length, 65536));
+    const subject = await simpleParser(head).then((p) => p.subject || '').catch(() => '');
+    return `${subject.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Attached email'}.eml`;
+  }
+  return `attachment-${i + 1}`;
+}
+
 // Calendar data in a message: a text/calendar or .ics part (any type name senders use), calendar data recognised by its
 // content in other text parts, or inside a forwarded message (the original invitation attached as message/rfc822).
 const ICS_BLOCK = /BEGIN:VCALENDAR[\s\S]*?END:VCALENDAR/;
@@ -107,8 +126,8 @@ export async function digest(raw) {
   const from = addrList(parsed.from)[0] || { name: '', address: '' };
   const html = parsed.html || null;
   let text = parsed.text || (html ? htmlToText(html) : '');
-  const attachments = (parsed.attachments || []).map((a, i) => (
-    { index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, cid: a.cid || null, inline: a.contentDisposition === 'inline' && !!a.cid }));
+  const attachments = await Promise.all((parsed.attachments || []).map(async (a, i) => (
+    { index: i, filename: await attachmentName(a, i), contentType: a.contentType, size: a.size, cid: a.cid || null, inline: a.contentDisposition === 'inline' && !!a.cid })));
   const ics = (await findIcs(parsed)) || '';
   // An invitation sent as calendar data only: its description is the message.
   if (!html && !text.trim() && ics) text = inviteText(ics);
