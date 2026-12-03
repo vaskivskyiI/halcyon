@@ -5,7 +5,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { tracked } from '../util/activity.js';
 import { workerPool } from '../util/workers.js';
-import { simpleParse, digestAndSave, findIcs, inviteText, actingSender, isEmailAttachment } from './parse.js';
+import { simpleParse, digestAndSave, findIcs, inviteText, actingSender, isEmailAttachment, withTnef, tnefInvite } from './parse.js';
+import { isTnef, readTnef } from './tnef.js';
+import { htmlToText } from './sanitize.js';
 import { db, get, run, all, json, now } from '../db/index.js';
 import { config } from '../config.js';
 import { sha1 } from '../util/crypto.js';
@@ -112,8 +114,35 @@ export async function attachmentAt(raw, index) {
     const att = parsed.attachments?.[Number(steps[i])];
     if (!att) return null;
     if (i === steps.length - 1) return { att, parsed };
-    if (!isEmailAttachment(att)) return null;
-    parsed = await parseRaw(att.content);
+    if (isTnef(att)) parsed = { attachments: readTnef(att.content)?.attachments || [] }; // files in a winmail.dat
+    else if (isEmailAttachment(att)) parsed = await parseRaw(att.content);
+    else return null;
+  }
+}
+
+/**
+ * winmail.dat in older mail (stored before it was read): replaced by its files, and its body used when the message has
+ * none, once, when the message is opened.
+ */
+export async function tnefOf(m) {
+  const list = json(m.attachments_json, []);
+  if (!list.some((a) => isTnef(a) && !a.unreadable)) return;
+  const raw = readRaw(m);
+  let parsed = null;
+  try { parsed = raw && await parseRaw(raw); } catch { /* unreadable */ }
+  const { attachments, tnef } = parsed ? withTnef(parsed.attachments || [], list) : { attachments: list.map((a) => (isTnef(a) ? { ...a, unreadable: true } : a)), tnef: null };
+  m.attachments_json = JSON.stringify(attachments);
+  m.has_attachments = attachments.some((a) => !a.inline) ? 1 : 0;
+  run('UPDATE messages SET attachments_json = ?, has_attachments = ? WHERE id = ?', m.attachments_json, m.has_attachments, m.id);
+  // A meeting only in winmail.dat: its invitation.
+  if (tnef?.ics && !m.calendar_ics) run('UPDATE messages SET calendar_ics = ? WHERE id = ?', (m.calendar_ics = tnefInvite(tnef, { name: m.from_name, address: m.from_addr })), m.id);
+  if (tnef && !m.body_html && !String(m.body_text || '').trim()) {
+    m.body_html = tnef.html || null;
+    m.body_text = tnef.text || (tnef.html ? htmlToText(tnef.html) : '') || (m.calendar_ics ? inviteText(m.calendar_ics) : '');
+    m.snippet = m.body_text.replace(/\s+/g, ' ').trim().slice(0, 240);
+    run('UPDATE messages SET body_html = ?, body_text = ?, snippet = ? WHERE id = ?', m.body_html, m.body_text, m.snippet, m.id);
+    run('DELETE FROM messages_fts WHERE rowid = ?', m.id);
+    run('INSERT INTO messages_fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)', m.id, ...ftsRow(m));
   }
 }
 

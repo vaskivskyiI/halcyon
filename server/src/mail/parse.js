@@ -6,6 +6,34 @@ import path from 'node:path';
 import { simpleParser } from 'mailparser';
 import { htmlToText } from './sanitize.js';
 import { parseIcs } from '../calendar/ics.js';
+import { isTnef, readTnef } from './tnef.js';
+
+/**
+ * winmail.dat replaced by the files in it (indexes "2.0", "2.1": file 0 and 1 of attachment 2), and its body for a
+ * message that has none of its own. parsedAtts: mailparser's attachments; list: what the store keeps of them.
+ * Returns { attachments, tnef } (tnef: { html, text } of the first readable one, or null).
+ */
+export function withTnef(parsedAtts, list) {
+  let tnef = null;
+  const attachments = list.flatMap((a) => {
+    const src = parsedAtts[a.index];
+    if (!isTnef(a) || !src?.content) return [a];
+    let t = null;
+    try { t = readTnef(src.content); } catch { /* unreadable: kept as the file */ }
+    if (!t) return [{ ...a, unreadable: true }];
+    tnef ||= t;
+    return t.attachments.map((f, j) => ({ index: `${a.index}.${j}`, filename: f.filename, contentType: f.contentType, size: f.content.length,
+      cid: f.cid || null, inline: !!f.cid && String(t.html || '').includes(`cid:${cleanId(f.cid)}`) }));
+  });
+  return { attachments, tnef };
+}
+
+/** The invitation made from a winmail.dat meeting, organised by who sent the email (replies go to them). */
+export function tnefInvite(tnef, from) {
+  if (!tnef?.ics || !from?.address) return tnef?.ics || '';
+  const cn = from.name ? `;CN="${from.name.replace(/"/g, '')}"` : '';
+  return tnef.ics.replace('END:VEVENT', `ORGANIZER${cn}:mailto:${from.address}\r\nEND:VEVENT`);
+}
 
 export const addrList = (a) => (a ? (Array.isArray(a) ? a : [a]).flatMap((x) => x.value || []).map((v) => ({ name: v.name || '', address: (v.address || '').toLowerCase() })).filter((v) => v.address) : []);
 export const cleanId = (s) => (s || '').trim().replace(/^<|>$/g, '');
@@ -124,11 +152,14 @@ export async function digest(raw) {
   refs = refs.map(cleanId).filter(Boolean);
   if (inReplyTo && !refs.includes(inReplyTo)) refs.push(inReplyTo);
   const from = addrList(parsed.from)[0] || { name: '', address: '' };
-  const html = parsed.html || null;
+  let html = parsed.html || null;
   let text = parsed.text || (html ? htmlToText(html) : '');
-  const attachments = await Promise.all((parsed.attachments || []).map(async (a, i) => (
+  const listed = await Promise.all((parsed.attachments || []).map(async (a, i) => (
     { index: i, filename: await attachmentName(a, i), contentType: a.contentType, size: a.size, cid: a.cid || null, inline: a.contentDisposition === 'inline' && !!a.cid })));
-  const ics = (await findIcs(parsed)) || '';
+  const { attachments, tnef } = withTnef(parsed.attachments || [], listed);
+  // Outlook's rich text only in winmail.dat: that is the message.
+  if (tnef && !html && !text.trim()) { html = tnef.html || null; text = tnef.text || (html ? htmlToText(html) : ''); }
+  const ics = (await findIcs(parsed)) || tnefInvite(tnef, from);
   // An invitation sent as calendar data only: its description is the message.
   if (!html && !text.trim() && ics) text = inviteText(ics);
   // Not headers.get('list-unsubscribe'): mailparser folds it into headers.get('list') as an object.

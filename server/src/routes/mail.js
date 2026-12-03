@@ -2,8 +2,9 @@ import { tasksLinkedTo } from '../calendar/task-links.js';
 import { db, get, all, run, json, now, update, tx } from '../db/index.js';
 import { requireUser } from '../auth.js';
 import { ids, httpError } from './util.js';
-import { serializeMessage, readRaw, parseRaw, messageRow, senderOf, inviteText, icsOf, attachmentAt, attachedEmail } from '../mail/store.js';
+import { serializeMessage, readRaw, parseRaw, messageRow, senderOf, inviteText, icsOf, tnefOf, attachmentAt, attachedEmail } from '../mail/store.js';
 import { addrList, attachmentName, isEmailAttachment } from '../mail/parse.js';
+import { isTnef, readTnef } from '../mail/tnef.js';
 import { sanitizeEmailHtml, htmlToText } from '../mail/sanitize.js';
 import * as actions from '../mail/actions.js';
 import { queueSend, cancelSend, buildMime, saveDraft, saveDraftToServer, deleteDraft, draftFromMessage } from '../mail/send.js';
@@ -489,6 +490,7 @@ export default async function mailRoutes(app) {
     }
     await senderOf(m);
     await icsOf(m);
+    await tnefOf(m);
     return asLinks(req, { ...fullMessage(req.user.id, m, req.query.images === '1'), related: relatedTo(req.user.id, [m.id]) });
   });
 
@@ -552,7 +554,7 @@ export default async function mailRoutes(app) {
     // hundreds of bodies took minutes. Without ?full every body is sent.
     const want = req.query.full != null && new Set(String(req.query.full).split(',').map(Number));
     const whole = (m, i) => !want || want.has(m.id) || m.is_draft || i >= msgs.length - 2 || (!m.is_read && i >= msgs.length - OPEN_UNREAD);
-    for (const [i, m] of msgs.entries()) if (whole(m, i)) { await senderOf(m); await icsOf(m); }
+    for (const [i, m] of msgs.entries()) if (whole(m, i)) { await senderOf(m); await icsOf(m); await tnefOf(m); }
     return { messages: msgs.map((m, i) => asLinks(req, fullMessage(req.user.id, m, req.query.images === '1', !whole(m, i)))), summary: summary?.summary || null, related: relatedTo(req.user.id, rows.map((m) => m.id)) };
   });
 
@@ -648,7 +650,10 @@ export default async function mailRoutes(app) {
 
   app.get('/api/messages/:id/cid/:cid', async (req, reply) => {
     const cid = decodeURIComponent(req.params.cid).replace(/^<|>$/g, '');
-    const att = await attachmentOf(req.user.id, req.params.id, (list) => list.find((a) => (a.cid || '').replace(/^<|>$/g, '') === cid), req.query.in);
+    const same = (a) => (a.cid || '').replace(/^<|>$/g, '') === cid;
+    // Pictures of a body that came from winmail.dat are in it.
+    const att = await attachmentOf(req.user.id, req.params.id, (list) => list.find(same)
+      || list.filter(isTnef).flatMap((t) => readTnef(t.content)?.attachments || []).find(same), req.query.in);
     if (!att || !/^image\//.test(att.contentType)) return httpError(reply, 404, 'Not found');
     reply.header('content-type', att.contentType);
     reply.header('cache-control', 'private, max-age=86400');
