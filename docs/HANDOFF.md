@@ -1350,3 +1350,13 @@ that the desktop app shows notifications itself while it runs (tray, "Keep runni
   `.modal-back` is open.
 - NOT verified: the Electron windows themselves (only the web views, in a browser), dragging attachments out (a user
   reported a blocked cursor in the desktop app; cause not found yet).
+
+### Windows arm64 installer installed no Halcyon.exe (fixed in the build, no migration)
+- Symptom (0.1.1 arm64 on a Snapdragon PC): `%LOCALAPPDATA%\Programs\Halcyon` had every data file but no `.exe`/`.dll`
+  (only `Uninstall Halcyon.exe`, which NSIS writes itself). Defender had nothing.
+- Cause: electron-builder's 7-Zip packs ARM64 PE files with its `ARM64` filter by default (`Method = ARM64 LZMA2 … BCJ2`
+  in `app-arm64.7z`); the installer's unpacker `nsis7z.dll` does not know it and skips those files without an error.
+  x64 is packed with BCJ2, which it knows.
+- Fix: `desktop/scripts/builder.mjs` runs electron-builder with `ELECTRON_BUILDER_7Z_FILTER=BCJ` for both Windows targets
+  (checked: `-mf=BCJ` makes 7za pack an ARM64 dll as `BCJ LZMA2` instead of `ARM64 LZMA2`). To check an installer:
+  `7z x Halcyon-Setup-*-arm64.exe '$PLUGINSDIR/app-arm64.7z'` then `7z l -slt` — no `ARM64` in `Method`.

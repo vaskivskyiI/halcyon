@@ -11,8 +11,8 @@
   "scripts": {
     "start": "electron .",
     "bundle": "node scripts/bundle-server.mjs",
-    "dist:win": "node scripts/bundle-server.mjs --platform win32 --arch x64 && electron-builder --win --x64 --publish never",
-    "dist:win-arm64": "node scripts/bundle-server.mjs --platform win32 --arch arm64 && electron-builder --win --arm64 --publish never",
+    "dist:win": "node scripts/bundle-server.mjs --platform win32 --arch x64 && node scripts/builder.mjs --win --x64 --publish never",
+    "dist:win-arm64": "node scripts/bundle-server.mjs --platform win32 --arch arm64 && node scripts/builder.mjs --win --arm64 --publish never",
     "dist:linux": "node scripts/bundle-server.mjs && electron-builder --linux --publish never"
   },
   "devDependencies": {
