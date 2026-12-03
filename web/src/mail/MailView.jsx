@@ -59,6 +59,9 @@ const sortDirLabel = (key, dir) => ({ date: ['Oldest first', 'Newest first'], si
 // Per page load: last list per view/tab/sort (shown instantly when coming back) and the tab chosen per view.
 const listCache = new Map();
 const tabByView = new Map();
+// "Unread" is a switch on top of the tab (Focused + unread), kept per view like the tab.
+const unreadByView = new Map();
+const PINS_FOLDED = 'halcyon.pinned.folded';
 const TabCount = ({ n }) => (n > 0 ? <span className="tab-count">{n > 999 ? '999+' : n}</span> : null);
 
 const COUNT_TITLES = { unified: 'Unread conversations', needsreply: 'Conversations waiting for your reply', needsaction: 'Open action items', snoozed: 'Snoozed conversations', scheduled: 'Messages waiting to be sent', waiting: 'Your emails that asked something and have no answer yet' };
@@ -387,6 +390,10 @@ function MessageList({ view, openId, onMenu }) {
   const [loading, setLoading] = useState(false);
   const [tab, setTabState] = useState(() => tabByView.get(view) || null);
   const setTab = (t) => { tabByView.set(view, t); setTabState(t); };
+  const [unreadOnly, setUnreadState] = useState(() => !!unreadByView.get(view));
+  const setUnreadOnly = (on) => { unreadByView.set(view, on); setUnreadState(on); };
+  const [pinsFolded, setPinsFoldedState] = useState(() => { try { return localStorage.getItem(PINS_FOLDED) === '1'; } catch { return false; } });
+  const setPinsFolded = (on) => { setPinsFoldedState(on); try { localStorage.setItem(PINS_FOLDED, on ? '1' : '0'); } catch { /* private mode */ } };
   const [query, setQuery] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -437,7 +444,7 @@ function MessageList({ view, openId, onMenu }) {
   const isInboxView = view === 'unified' || (/^f\d+$/.test(view) && folders.accounts.some((a) => a.folders.some((f) => `f${f.id}` === view && f.specialUse === '\\Inbox')));
   // The list is mounted per view (key): the tab chosen last time in this view is kept; until folders are known, wait.
   const effectiveTab = tab || (isInboxView && settings.mail.focusedInbox ? 'focused' : 'all');
-  const cacheKey = `${view}|${effectiveTab}|${threaded}|${sort.key}|${sort.dir}|${store.get().space || ''}`;
+  const cacheKey = `${view}|${effectiveTab}|${unreadOnly}|${threaded}|${sort.key}|${sort.dir}|${store.get().space || ''}`;
   const [tabCounts, setTabCounts] = useState(null);
   const loadTabCounts = () => { if (!activeQuery) api.get(`/api/messages/tab-counts?${new URLSearchParams(viewQuery(view))}`).then(setTabCounts).catch(() => {}); };
 
@@ -475,17 +482,18 @@ function MessageList({ view, openId, onMenu }) {
       return p;
     }
     if (effectiveTab !== 'all') p.set('filter', effectiveTab);
+    if (unreadOnly) p.set('unread', '1');
     if (before) p.set('before', before);
     if (!threaded) p.set('threads', '0');
     return p;
-  }, [view, effectiveTab, activeQuery, threaded, sort, pinsOn, within, activeQuery && searchSort.mail.key === 'date' ? searchSort.mail.dir : '']);
+  }, [view, effectiveTab, unreadOnly, activeQuery, threaded, sort, pinsOn, within, activeQuery && searchSort.mail.key === 'date' ? searchSort.mail.dir : '']);
 
   // The open message stays in the list (e.g. in "Unread" after it was read) until the user moves to another one —
   // not in the AI views: an action done or a reply sent takes it off Action needed / Needs reply at once. A
   // conversation already in the new list (with another of its messages) is not added a second time.
   // Only in the list it was opened in: after a change of folder or view it would look as if it were in the new one.
   const openRef = useRef(openId);
-  const listKey = `${view}|${effectiveTab}|${activeQuery}`;
+  const listKey = `${view}|${effectiveTab}|${unreadOnly}|${activeQuery}`;
   const openedIn = useRef(listKey);
   const keepOpen = (next, cur) => {
     const id = openRef.current;
@@ -501,7 +509,7 @@ function MessageList({ view, openId, onMenu }) {
     openRef.current = openId;
     openedIn.current = listKey;
     // Leaving a message: let filtered views drop it now if it no longer matches.
-    if (prev && prev !== openId && ['unread', 'focused', 'other'].includes(effectiveTab)) {
+    if (prev && prev !== openId && (unreadOnly || ['focused', 'other'].includes(effectiveTab))) {
       api.get(`/api/messages?${params(null)}`).then((r) => setItems((cur) => keepOpen(r.items, cur))).catch(() => {});
     }
   }, [openId]);
@@ -885,7 +893,7 @@ function MessageList({ view, openId, onMenu }) {
         {!activeQuery && <div className="tabs">
           {isInboxView && settings.mail.focusedInbox && <><button className={`tab ${effectiveTab === 'focused' ? 'active' : ''} ${dropTab === 'focused' ? 'drop' : ''}`} onClick={() => setTab('focused')} {...tabDrop(true)}>Focused<TabCount n={tabCounts?.focused} /></button><button className={`tab ${effectiveTab === 'other' ? 'active' : ''} ${dropTab === 'other' ? 'drop' : ''}`} onClick={() => setTab('other')} {...tabDrop(false)}>Other<TabCount n={tabCounts?.other} /></button></>}
           <button className={`tab ${effectiveTab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>All<TabCount n={tabCounts?.all} /></button>
-          <button className={`tab ${effectiveTab === 'unread' ? 'active' : ''}`} onClick={() => setTab('unread')}>Unread</button>
+          <button className={`tab unread-toggle ${unreadOnly ? 'on' : ''}`} aria-pressed={unreadOnly} title={unreadOnly ? 'Showing unread only — click to show all' : 'Show unread only (in this tab)'} onClick={() => setUnreadOnly(!unreadOnly)}><MailIcon size={13} /> Unread</button>
           <button className={`tab ${effectiveTab === 'attachments' ? 'active' : ''}`} onClick={() => setTab('attachments')} title="With attachments"><Paperclip size={14} /></button>
           <button className="tab sort-btn" title={`Sort: ${SORTS.find((x) => x[0] === sort.key)?.[1]}, ${sortDirLabel(sort.key, sort.dir).toLowerCase()}`} onClick={(e) => openMenu(e, [
             { section: 'Sort by' },
@@ -916,8 +924,11 @@ function MessageList({ view, openId, onMenu }) {
         onTouchMove={(e) => { if (pullStart.current != null) setPull(Math.max(0, Math.min(110, (e.touches[0].clientY - pullStart.current) / 2))); }}
         onTouchEnd={() => { if (pull > 70) { window.dispatchEvent(new Event('halcyon:sync')); load(false); } pullStart.current = null; setPull(0); }}>
         {view === 'needsaction' && folders?.counts?.suggested > 0 && <a className="list-group" href="#/mail/suggested"><ClipboardCheck size={12} /> {folders.counts.suggested} suggested — less important, you decide</a>}
-        {!showAi && pinned.length > 0 && <div className="list-group"><Pin size={12} /> Pinned · {pinned.length}</div>}
-        {!showAi && pinned.map((m) => <Row key={`p${m.id}`} m={m} selected={m.id === openId} checked={false} threaded={threaded}
+        {!showAi && pinned.length > 0 && <button type="button" className={`list-group pinned-head ${pinsFolded ? 'folded' : ''}`} aria-expanded={!pinsFolded}
+          title={pinsFolded ? 'Show pinned' : 'Hide pinned'} onClick={() => setPinsFolded(!pinsFolded)}>
+          <ChevronDown size={13} className="fold-chevron" /><Pin size={12} fill="currentColor" /> Pinned<span className="pinned-count">{pinned.length}</span>
+        </button>}
+        {!showAi && !pinsFolded && pinned.map((m) => <Row key={`p${m.id}`} m={m} pinnedRow selected={m.id === openId} checked={false} threaded={threaded}
           onClick={(e) => clickRow(e, m)} onContextMenu={(e) => rowMenu(e, m)} onCheck={() => {}} onAct={(a, extra) => (a === 'pin' ? togglePin(m) : act(a, extra, [m.id]))} dragIds={[m.id]} showAi={settings.ai.enabled} />)}
         {!showAi && pinned.length > 0 && shownItems.length > 0 && <div className="list-group">Everything else</div>}
         {!showAi && relaxed && shownItems.length > 0 && <div className="list-group">No message has all the words — closest matches</div>}
@@ -957,7 +968,7 @@ function dragBadge(e, text) {
   setTimeout(() => el.remove(), 0);
 }
 
-function Row({ m, selected, checked, threaded, onClick, onContextMenu, onCheck, onAct, dragIds, showAi }) {
+function Row({ m, selected, checked, threaded, onClick, onContextMenu, onCheck, onAct, dragIds, showAi, pinnedRow }) {
   const unread = threaded ? m.threadUnread > 0 || !m.isRead : !m.isRead;
   const ai = m.ai;
   const expired = !!ai?.expired;
@@ -981,7 +992,7 @@ function Row({ m, selected, checked, threaded, onClick, onContextMenu, onCheck, 
   };
   return (
     <div className={`swipe-wrap ${dx > 0 ? `go-right ${dx > 90 ? 'armed' : ''}` : dx < 0 ? `go-left ${dx < -90 ? 'armed' : ''}` : ''}`} data-right={SWIPES[right]} data-left={SWIPES[left]}>
-    <div data-id={m.id} className={`msg-row ${unread ? 'unread' : 'read'} ${important ? 'important' : ''} ${expired ? 'expired' : ''} ${selected ? 'selected' : ''}`} onClick={(e) => { if (Math.abs(dx) > 5) return; onClick(e); }} onContextMenu={onContextMenu} draggable
+    <div data-id={m.id} className={`msg-row ${unread ? 'unread' : 'read'} ${important ? 'important' : ''} ${expired ? 'expired' : ''} ${pinnedRow ? 'pinned' : ''} ${selected ? 'selected' : ''}`} onClick={(e) => { if (Math.abs(dx) > 5) return; onClick(e); }} onContextMenu={onContextMenu} draggable
       // Double-click: the email in a window of its own, as in Outlook (not on a phone, where there are no windows).
       onDoubleClick={(e) => { if (!e.target.closest('button, input') && !matchMedia('(max-width: 760px)').matches) openMessageWindow(m.id); }}
       {...swipe} style={dx ? { transform: `translateX(${dx}px)`, transition: 'none' } : undefined}

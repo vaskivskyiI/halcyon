@@ -67,3 +67,18 @@ test('the activity list shows running and waiting work and leaves archives out o
   assert.deepEqual(a.ai.queued.map((q) => [q.label, q.n]), [['Analysing email', 1]]);
   db.prepare('UPDATE accounts SET sync_enabled = 0 WHERE id = ?').run(acc);
 });
+
+test('"Unread" combines with the Focused and Other tabs', async () => {
+  const unread = mail('Focused, unread'), read = mail('Focused, read');
+  db.prepare('UPDATE messages SET is_read = 1 WHERE id = ?').run(read);
+  const other = mail('Other, unread'), otherRead = mail('Other, read');
+  job(other, 'queued'); job(otherRead, 'queued');
+  db.prepare('UPDATE messages SET is_read = 1 WHERE id = ?').run(otherRead);
+  const focused = await tab('focused&unread=1');
+  assert.ok(focused.includes(unread) && !focused.includes(read) && !focused.includes(other));
+  assert.ok((await tab('focused')).includes(read));
+  const rest = await tab('other&unread=1');
+  assert.ok(rest.includes(other) && !rest.includes(otherRead) && !rest.includes(unread));
+  const all = (await api('GET', '/api/messages?view=unified&unread=1')).items.map((m) => m.id);
+  assert.ok(all.includes(unread) && all.includes(other) && !all.includes(read));
+});

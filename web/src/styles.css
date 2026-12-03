@@ -583,6 +583,18 @@ div.provider { cursor: default; background: var(--panel-2); }
 .msg-row .row-states:empty { display: none; }
 .msg-row .row-states:empty + .date { margin-left: auto; }
 .list-group { padding: 7px 12px 5px; font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--text-3); display: flex; gap: 6px; align-items: center; border-bottom: 1px solid var(--border); }
+/* Pinned section: a foldable header and rows tinted with the accent, so they read as apart from the list. */
+button.list-group.pinned-head { width: 100%; border: 0; border-bottom: 1px solid var(--border); font-family: inherit; cursor: pointer; text-align: left;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); padding: 8px 12px 7px; }
+button.list-group.pinned-head:hover { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.pinned-head .fold-chevron { transition: transform .15s; }
+.pinned-head.folded .fold-chevron { transform: rotate(-90deg); }
+.pinned-head .pinned-count { margin-left: 2px; padding: 0 6px; border-radius: 9px; font-size: 10.5px; line-height: 16px; background: var(--accent); color: #fff; letter-spacing: 0; }
+.msg-row.pinned:not(.selected) { background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.msg-row.pinned:not(.selected):hover { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.msg-row.pinned { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.tab.unread-toggle { display: inline-flex; align-items: center; gap: 4px; }
+.tab.unread-toggle.on { color: var(--accent); background: var(--accent-soft); border-radius: 6px 6px 0 0; border-color: var(--accent); }
 /* Sidebar: account actions on hover; "More" quieter than the views */
 .nav-section.account-head .head-more { width: 22px; height: 22px; opacity: 0; flex: none; }
 .nav-section.account-head:hover .head-more { opacity: 1; }

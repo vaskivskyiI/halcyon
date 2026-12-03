@@ -132,6 +132,8 @@ function scopeFor(userId, q, sc) {
     case 'other': where.push(`NOT COALESCE(${FOCUSED()}, 0)`); break;
     default: break;
   }
+  // "Unread" also combines with a tab (Focused + unread), not only as a filter of its own.
+  if (q.unread === '1' && q.filter !== 'unread') where.push('m.is_read = 0');
   if (q.category && view !== 'category') { where.push('i.category = ?'); params.push(q.category); }
   // Pinned conversations only (shown above the list), or the list without them (they are not shown twice).
   const pinned = "EXISTS (SELECT 1 FROM pinned_threads pt WHERE pt.user_id = m.user_id AND pt.thread_key = COALESCE(m.thread_id, 'm:' || m.id))";
